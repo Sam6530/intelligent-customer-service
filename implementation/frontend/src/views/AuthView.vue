@@ -1,0 +1,26 @@
+<script setup lang="ts">
+import { reactive, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
+import { api } from '../api'
+import { demoMode } from '../api/http'
+import { setUser } from '../session'
+import { safeRedirect } from '../router'
+import { useTask } from '../composables'
+const route = useRoute(), router = useRouter()
+const mode = ref<'login' | 'register'>('login')
+const form = reactive({ username: '', password: '', display_name: '' })
+const { busy, error, run } = useTask()
+function submit() { run(async () => {
+  if (!form.username.trim() || !form.password || (mode.value === 'register' && !form.display_name.trim())) throw new Error('请填写完整信息。')
+  if (mode.value === 'register') {
+    await api.register(form.username.trim(), form.password, form.display_name.trim())
+    mode.value = 'login'; form.password = ''; ElMessage.success('注册成功，请登录。'); return
+  }
+  setUser(await api.login(form.username.trim(), form.password)); form.password = ''
+  await router.replace(safeRedirect(route.query.redirect))
+}) }
+function fill(name: string) { form.username = name; form.password = 'demo-only' }
+</script>
+<template><section class="auth-layout"><div class="auth-intro"><span class="eyebrow">CAMPUS SERVICE</span><h1>校园里的问题，<br>在这里找到线索。</h1><p>从一份办事指南开始，让咨询、反馈和处理结果连成完整记录。</p><div class="intro-facts"><span>01 带来源的回答</span><span>02 只属于你的咨询历史</span><span>03 未解决事项转工单</span></div></div><section class="card auth-card"><h2>{{ mode === 'login' ? '欢迎回来' : '创建账号' }}</h2><p class="muted">{{ mode === 'login' ? '登录后开始咨询，保存你的办事记录。' : '注册账号默认为普通用户。' }}</p><el-alert v-if="error" :title="error" type="error" :closable="false" /><el-form label-position="top" @submit.prevent="submit"><el-form-item label="账号"><el-input v-model="form.username" autocomplete="username" maxlength="100" /></el-form-item><el-form-item v-if="mode === 'register'" label="显示名称"><el-input v-model="form.display_name" autocomplete="nickname" maxlength="100" /></el-form-item><el-form-item label="密码"><el-input v-model="form.password" type="password" show-password :autocomplete="mode === 'login' ? 'current-password' : 'new-password'" maxlength="128" /></el-form-item><el-button class="full" type="primary" native-type="submit" :loading="busy">{{ mode === 'login' ? '登录' : '注册' }}</el-button></el-form><el-button class="full switch-auth" text :disabled="busy" @click="mode = mode === 'login' ? 'register' : 'login'; error = ''">{{ mode === 'login' ? '还没有账号？去注册' : '已有账号？去登录' }}</el-button><div v-if="demoMode" class="demo-accounts"><small>填入演示账号（密码仅用于本地演示）</small><div class="row"><el-button @click="fill('student')">学生</el-button><el-button @click="fill('staff')">工作人员</el-button><el-button @click="fill('admin')">管理员</el-button></div></div></section></section></template>
+
