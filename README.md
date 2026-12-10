@@ -1,36 +1,56 @@
-# 智能客服系统
+# 智能客服或校园事务问答系统
 
-Intelligent Customer Service System
+软件工程课程项目，以校园公开办事指南为场景，提供知识查询、带来源的问答、历史记录、反馈和未解决问题转工单。
 
-软件工程课程专业领域项目，对应实践项目说明第3部分第7项“智能客服或校园事务问答系统”，本项目选择智能客服方向。
+当前先完成可运行项目，不以需求分析文档为开工前提，不设置分阶段版本关卡。
 
-## 首版范围与落地
+## 成员分工
 
-先围绕一个明确业务场景完成知识库咨询、知识维护、基础工单及简单反馈记录。采用适合四人实现和演示的小型Web系统，模型优先评估外部API，检索先用满足实际问题的简单方案。资源与经费参与取舍，不设固定30元上限；运行环境、数据保存、接口失败及部署需求与需求分析同步确认。
-
-需求阶段用可运行核心原型验证选择，后续完成已约定功能的真实实现。实时客服、复杂调度、多渠道和大规模性能等能力按必要性另议，不作为首版默认要求。八章结构、ABCD需求分析分工和两份报告负责人保持不变；后续开发按模块再分配。
-
-## 开始协作
-
-先读[初始化入口](initialization/skills/README.md)，再完整阅读[共同大纲](initialization/skills/共同大纲.md)、[协作协议](initialization/skills/协作协议.md)、[文档格式规范](initialization/docs/文档格式规范.md)和[提交要求对照](initialization/docs/提交要求对照.md)。
-
-ABCD目前是职责标识，尚未与具体组员或GitHub账号对应。小组共同确定大纲、具体服务业务和首轮范围后，各成员再读取分配给自己的角色skill：
-
-| 角色 | 入口 | 主责 |
+| 成员 | 主责 | 对应内容 |
 |---|---|---|
-| a | [需求与业务](initialization/skills/req-a-spec/SKILL.md) | 第1章、第2章业务及第4章 |
-| b | [领域与模型](initialization/skills/req-b-model/SKILL.md) | 第3、5章及主要模型 |
-| c | [原型与质量](initialization/skills/req-c-prototype/SKILL.md) | 交互、接口、质量、原型及质量报告汇编 |
-| d | [验收与复核](initialization/skills/req-d-verify/SKILL.md) | 验收、来源核查、独立复核及AI报告汇编 |
+| A | 前端与页面集成 | 用户及管理页面、接口接入、交互与前端自测 |
+| B | 数据库与业务后端 | 数据结构和迁移、知识业务、问答记录、反馈、工单、事务 |
+| C | 身份与治理 | 注册登录、会话、角色管理、对象访问及管理权限 |
+| D | AI模块与测试组织 | 解析切分、索引检索、模型调用、提示词、引用校验、降级；系统测试与复验 |
 
-## 文件组织
+各人负责自己模块的自测与修复。A与C交叉检查页面及权限，B与D交叉检查数据与AI调用；D组织系统回归，D的AI实现由B审查，回答效果由其他成员共同复核。
 
-- `initialization/`：共同大纲、协作协议、四份角色skill及文档规范。
-- [实践项目说明](实践项目说明.pdf)：课程选题与专业领域要求。
-- 正文、模型、原型、验证、证据和报告按实际工作逐步建立，初始材料不代表业务已确认或验证已完成。
+## 技术框架
 
-## 版本协作
+前端使用 Vue 3、TypeScript、Vite、Element Plus；后端使用 Python、FastAPI、SQLAlchemy、Alembic 与 MySQL。采用模块化单体，慢任务由后台Worker处理，AI使用外部模型API。当前围绕局域网开发和演示，不安排云服务器部署。
 
-`main`保存小组当前认可的版本。成员从最新`main`建立本批工作分支，通过Pull Request说明修改、依据、未决事项及下游交接，审阅后合并。开始下一批任务前同步已合并内容，保留他人的修改，不强制推送覆盖历史。
+## 目录
 
-共同正文用Markdown维护，Word与PDF作为同版交付。每位成员维护自己的图表、格式和真实证据；最终形成需求规格说明书、需求分析质量验证报告及AI智能体使用验证报告三份文档和相应附件。
+```text
+intelligent-customer-service/
+├─ README.md
+├─ AGENTS.md
+├─ implementation/
+│  └─ skills/
+│     ├─ customer-service-a-frontend/SKILL.md
+│     ├─ customer-service-b-backend/SKILL.md
+│     ├─ customer-service-c-identity/SKILL.md
+│     └─ customer-service-d-ai/SKILL.md
+├─ documents/
+│  └─ development/
+│     ├─ 开发共同约定.md
+│     └─ 接口协调与契约.md
+└─ initialization/                 原需求分析初始化参考材料
+```
+
+上图列出本次协作文件。业务代码由成员在 `implementation/frontend/`、`implementation/backend/` 中建立，实际启动命令随代码补充。
+
+## 开始开发
+
+先读 [共同约定](documents/development/开发共同约定.md) 和 [接口契约](documents/development/接口协调与契约.md)，再读自己的Skill：
+
+- [A：前端](implementation/skills/customer-service-a-frontend/SKILL.md)
+- [B：数据库与业务后端](implementation/skills/customer-service-b-backend/SKILL.md)
+- [C：身份与治理](implementation/skills/customer-service-c-identity/SKILL.md)
+- [D：AI与测试组织](implementation/skills/customer-service-d-ai/SKILL.md)
+
+可直接告诉AI：“我是成员A（或B/C/D），读取对应Skill，按共同约定完成本角色实现。接口有无法确定的内容时，输出给相关成员的具体问句，同时继续不受影响的工作。”
+
+成员可用契约替身并行开发，交付时完成真实接口接入和本模块验证。共享文件协调小范围合并，不整份覆盖。`main`保存全组认可的内容，角色工作在各自分支进行；GitHub操作遵守用户逐次确认规则。
+
+`initialization/` 是此前需求分析初始化参考；本轮使用上述开发Skill，不沿用其需求章节分工，也不要求先完成其中的报告任务。
