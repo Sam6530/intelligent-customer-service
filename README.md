@@ -25,32 +25,31 @@
 intelligent-customer-service/
 ├─ README.md
 ├─ AGENTS.md
-├─ implementation/
-│  └─ skills/
-│     ├─ customer-service-a-frontend/SKILL.md
-│     ├─ customer-service-b-backend/SKILL.md
-│     ├─ customer-service-c-identity/SKILL.md
-│     └─ customer-service-d-ai/SKILL.md
-├─ documents/
-│  └─ development/
-│     ├─ 开发共同约定.md
-│     └─ 接口协调与契约.md
-└─ initialization/                 原需求分析初始化参考材料
+└─ initialization/
+   ├─ skills/
+   │  ├─ README.md
+   │  ├─ customer-service-a-frontend/SKILL.md
+   │  ├─ customer-service-b-backend/SKILL.md
+   │  ├─ customer-service-c-identity/SKILL.md
+   │  └─ customer-service-d-ai/SKILL.md
+   └─ docs/
+      ├─ 开发共同约定.md
+      └─ 接口协调与契约.md
 ```
 
 上图列出本次协作文件。业务代码由成员在 `implementation/frontend/`、`implementation/backend/` 中建立，实际启动命令随代码补充。
 
 ## 开始开发
 
-先读 [共同约定](documents/development/开发共同约定.md) 和 [接口契约](documents/development/接口协调与契约.md)，再读自己的Skill：
+先读 [共同约定](initialization/docs/开发共同约定.md) 和 [接口契约](initialization/docs/接口协调与契约.md)，再读自己的Skill：
 
-- [A：前端](implementation/skills/customer-service-a-frontend/SKILL.md)
-- [B：数据库与业务后端](implementation/skills/customer-service-b-backend/SKILL.md)
-- [C：身份与治理](implementation/skills/customer-service-c-identity/SKILL.md)
-- [D：AI与测试组织](implementation/skills/customer-service-d-ai/SKILL.md)
+- [A：前端](initialization/skills/customer-service-a-frontend/SKILL.md)
+- [B：数据库与业务后端](initialization/skills/customer-service-b-backend/SKILL.md)
+- [C：身份与治理](initialization/skills/customer-service-c-identity/SKILL.md)
+- [D：AI与测试组织](initialization/skills/customer-service-d-ai/SKILL.md)
 
 可直接告诉AI：“我是成员A（或B/C/D），读取对应Skill，按共同约定完成本角色实现。接口有无法确定的内容时，输出给相关成员的具体问句，同时继续不受影响的工作。”
 
 成员可用契约替身并行开发，交付时完成真实接口接入和本模块验证。共享文件协调小范围合并，不整份覆盖。`main`保存全组认可的内容，角色工作在各自分支进行；GitHub操作遵守用户逐次确认规则。
 
-`initialization/` 是此前需求分析初始化参考；本轮使用上述开发Skill，不沿用其需求章节分工，也不要求先完成其中的报告任务。
+`initialization/` 集中保存开发初始化材料。原有 `req-*` Skill及配套材料保留作参考；本轮使用上述开发Skill，不沿用原需求章节分工，也不要求先完成其中的报告任务。
