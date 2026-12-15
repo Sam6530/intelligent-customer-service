@@ -76,7 +76,7 @@ def create_knowledge(
 )
 def upload_and_create_knowledge(
     title: str = Form(..., min_length=1, max_length=200),
-    category: str = Form(..., min_length=1, max_length=64),
+    category: str = Form(default="GENERAL", min_length=1, max_length=64),
     source_name: str = Form(..., min_length=1, max_length=200),
     visibility_scope: str = Form(default="PUBLIC"),
     summary: str | None = Form(default=None, max_length=500),

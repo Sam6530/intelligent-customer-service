@@ -30,6 +30,7 @@ from app.core.errors import AppError
 from app.core.ids import new_opaque_id
 from app.core.time import ensure_utc, utc_now
 from app.identity.contracts import AuthContext
+from app.identity.deps import reverify_auth_in_tx
 from app.models.idempotency import IdempotencyRequest
 from app.models.knowledge import KnowledgeDocument
 from app.models.qa import (
@@ -56,6 +57,25 @@ def _compute_qa_request_hash(conversation_id: str, question: str) -> str:
         sort_keys=True,
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _is_historical_answer_permitted_for_context(
+    ans: Answer,
+    docs_by_id: dict[str, KnowledgeDocument],
+    auth: AuthContext,
+) -> bool:
+    """按当前权限复查历史回答引用，避免已失去访问权限或已停用的知识再次进入模型上下文。"""
+    if ans.status == "ANSWERED" and not ans.citations:
+        return False
+    for cit in ans.citations:
+        doc = docs_by_id.get(cit.knowledge_id)
+        if doc is None:
+            return False
+        if doc.publish_status != "PUBLISHED":
+            return False
+        if not auth.can_access_knowledge_scope(doc.visibility_scope):
+            return False
+    return True
 
 
 def _resolve_citation_current_status(
@@ -488,11 +508,33 @@ def ask_question_in_conversation(
 
                 recent_questions = db.scalars(
                     select(QuestionMessage)
-                    .options(selectinload(QuestionMessage.answer))
+                    .options(
+                        selectinload(QuestionMessage.answer).selectinload(Answer.citations)
+                    )
                     .where(QuestionMessage.conversation_id == conversation_id)
                     .order_by(QuestionMessage.sequence_no.desc())
                     .limit(settings.qa_history_window_turns)
                 ).all()
+                hist_knw_ids = list(
+                    {
+                        cit.knowledge_id
+                        for q in recent_questions
+                        if q.answer is not None
+                        for cit in q.answer.citations
+                    }
+                )
+                hist_docs = (
+                    {
+                        d.id: d
+                        for d in db.scalars(
+                            select(KnowledgeDocument).where(
+                                KnowledgeDocument.id.in_(hist_knw_ids)
+                            )
+                        ).all()
+                    }
+                    if hist_knw_ids
+                    else {}
+                )
                 history_turns = [
                     ConversationTurnContext(
                         question=q.content,
@@ -501,6 +543,7 @@ def ask_question_in_conversation(
                     )
                     for q in reversed(recent_questions)
                     if q.answer is not None
+                    and _is_historical_answer_permitted_for_context(q.answer, hist_docs, auth)
                 ]
             break
         except IntegrityError:
@@ -586,19 +629,41 @@ def ask_question_in_conversation(
                 is_idempotent_replay=True,
             )
         else:
-            conv = db.scalar(
-                select(Conversation)
-                .where(Conversation.id == conversation_id)
-                .with_for_update()
-            )
-            if conv is None or conv.user_id != auth.user_id:
+            fresh_auth: AuthContext | None = None
+            try:
+                fresh_auth = reverify_auth_in_tx(db, auth)
+            except AppError as exc:
                 deferred_error = AppError(
-                    status_code=404 if conv is None else 403,
-                    code="CONVERSATION_NOT_FOUND" if conv is None else "OBJECT_FORBIDDEN",
-                    message="目标会话不存在或无访问权限",
+                    status_code=exc.status_code,
+                    code=exc.code,
+                    message=exc.message,
                     request_id=body.request_id,
                 )
+
+            conv: Conversation | None = None
+            if deferred_error is None:
+                assert fresh_auth is not None
+                conv = db.scalar(
+                    select(Conversation)
+                    .where(Conversation.id == conversation_id)
+                    .with_for_update()
+                )
+                if conv is None or conv.user_id != fresh_auth.user_id:
+                    deferred_error = AppError(
+                        status_code=404 if conv is None else 403,
+                        code="CONVERSATION_NOT_FOUND" if conv is None else "OBJECT_FORBIDDEN",
+                        message="目标会话不存在或无访问权限",
+                        request_id=body.request_id,
+                    )
+
+            if deferred_error is not None:
+                if idem is not None:
+                    idem.state = "FAILED_RETRYABLE"
+                    idem.locked_until = None
+                    idem.last_error_code = deferred_error.code
+                    idem.last_error_message = deferred_error.message[:500]
             else:
+                assert fresh_auth is not None and conv is not None
                 verified_citation_rows: list[tuple[KnowledgeDocument, str, str]] = []
                 docs_by_id: dict[str, KnowledgeDocument] = {}
 
@@ -621,7 +686,7 @@ def ask_question_in_conversation(
                                     request_id=body.request_id,
                                 )
                                 break
-                            if not auth.can_access_knowledge_scope(doc.visibility_scope):
+                            if not fresh_auth.can_access_knowledge_scope(doc.visibility_scope):
                                 deferred_error = AppError(
                                     status_code=403,
                                     code="CITATION_FORBIDDEN",
@@ -689,7 +754,7 @@ def ask_question_in_conversation(
                     q_msg = QuestionMessage(
                         id=new_opaque_id("qst"),
                         conversation_id=conv.id,
-                        user_id=auth.user_id,
+                        user_id=fresh_auth.user_id,
                         request_id=body.request_id,
                         content=body.question,
                         sequence_no=max_seq + 1,
@@ -702,7 +767,7 @@ def ask_question_in_conversation(
                         id=new_opaque_id("ans"),
                         conversation_id=conv.id,
                         question_message_id=q_msg.id,
-                        user_id=auth.user_id,
+                        user_id=fresh_auth.user_id,
                         request_id=body.request_id,
                         status=ai_result.status,
                         content=answer_body,
@@ -756,7 +821,7 @@ def ask_question_in_conversation(
                         q_msg,
                         ans_row,
                         docs_by_id,
-                        auth,
+                        fresh_auth,
                         is_idempotent_replay=False,
                     )
 

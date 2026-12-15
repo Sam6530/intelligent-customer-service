@@ -56,6 +56,8 @@ class KnowledgeDocument(Base):
     # DRAFT / PUBLISHED / DISABLED
     publish_status: Mapped[str] = mapped_column(String(32), nullable=False, default="DRAFT")
     current_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # 每次发布、停用、改版或重触发索引递增，用于隔离迟到的旧后台任务
+    lifecycle_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
     # PENDING / PROCESSING / READY / FAILED
     index_status: Mapped[str] = mapped_column(String(32), nullable=False, default="PENDING")
@@ -187,6 +189,7 @@ class KnowledgeIndexTask(Base):
         nullable=False,
     )
     version: Mapped[int] = mapped_column(Integer, nullable=False)
+    lifecycle_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     visibility_scope: Mapped[str] = mapped_column(String(32), nullable=False)
     dedup_key: Mapped[str] = mapped_column(String(128), nullable=False)
 

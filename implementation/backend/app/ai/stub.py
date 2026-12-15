@@ -86,13 +86,27 @@ class ContractStubAIService:
         if claimed is None:
             return None
         if claimed.task_type == "DEACTIVATE_INDEX":
-            return complete_index_task(claimed.task_id, worker_id=worker_id)
+            return complete_index_task(
+                claimed.task_id,
+                worker_id=worker_id,
+                attempt_count=claimed.attempt_count,
+            )
 
         payload = load_knowledge_version_for_worker(claimed.knowledge_id, claimed.version)
         if payload is None:
-            return complete_index_task(claimed.task_id, worker_id=worker_id, chunks=[])
+            return complete_index_task(
+                claimed.task_id,
+                worker_id=worker_id,
+                attempt_count=claimed.attempt_count,
+                chunks=[],
+            )
         drafts = _simple_split_paragraphs(payload.content)
-        return complete_index_task(claimed.task_id, worker_id=worker_id, chunks=drafts)
+        return complete_index_task(
+            claimed.task_id,
+            worker_id=worker_id,
+            attempt_count=claimed.attempt_count,
+            chunks=drafts,
+        )
 
     def notify_knowledge_task(self, req: KnowledgeProcessRequest) -> KnowledgeProcessReceipt:
         if self.auto_process_index_tasks:
@@ -266,8 +280,8 @@ def get_ai_service() -> AIServiceProtocol:
             if mode == "real":
                 raise AppError(
                     status_code=503,
-                    code="AI_MODULE_NOT_MOUNTED",
-                    message="D角色真实AI模块（app.ai.service）尚未接入",
+                    code="AI_UNAVAILABLE",
+                    message="D角色真实AI模块（app.ai.service）尚未接入，问答服务暂不可用",
                 )
 
     if mode == "stub" or (mode == "auto" and settings.allow_ai_stub):

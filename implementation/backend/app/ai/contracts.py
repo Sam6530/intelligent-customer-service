@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Literal, Protocol
 
 from app.identity.contracts import AuthContext
@@ -154,15 +155,18 @@ class ChunkDraft:
 
 @dataclass(frozen=True)
 class ClaimedIndexTask:
-    """Worker从数据库任务表领取到的单条任务。"""
+    """Worker从数据库任务表领取到的单条任务（含用于防旧尝试覆盖的 worker_id、attempt_count、lease_expires_at 与 lifecycle_seq）。"""
 
     task_id: str
     task_type: IndexTaskType
     knowledge_id: str
     version: int
+    lifecycle_seq: int
     visibility_scope: str
+    worker_id: str
     attempt_count: int
     max_attempts: int
+    lease_expires_at: datetime
 
 
 @dataclass(frozen=True)

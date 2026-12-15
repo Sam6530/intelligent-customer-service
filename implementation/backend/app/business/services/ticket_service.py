@@ -11,6 +11,7 @@ from app.ai.contracts import ConversationTurnContext, TicketSummaryRequest
 from app.ai.stub import get_ai_service
 from app.business.schemas.common import PageResponse, validate_pagination
 from app.business.schemas.ticket import (
+    StaffAssigneeOptionResponse,
     StaffTicketAssignRequest,
     StaffTicketCloseRequest,
     StaffTicketReplyRequest,
@@ -30,9 +31,17 @@ from app.core.errors import AppError
 from app.core.ids import new_opaque_id
 from app.core.logging import get_current_request_id
 from app.core.time import utc_now
-from app.identity.contracts import ROLE_ADMIN, ROLE_STAFF, AuthContext
+from app.identity.contracts import (
+    ALL_CAMPUS_CATEGORIES,
+    CampusCategoryLiteral,
+    DEFAULT_CAMPUS_CATEGORY,
+    ROLE_ADMIN,
+    ROLE_STAFF,
+    AuthContext,
+)
 from app.models.idempotency import IdempotencyRequest
 from app.models.identity import StaffTicketScope, User, UserRole
+from app.models.knowledge import KnowledgeDocument
 from app.models.qa import Answer, Conversation, QuestionMessage
 from app.models.ticket import Ticket, TicketEvent, TicketReply
 
@@ -208,21 +217,54 @@ def _extract_authorized_conversation_context(
     ).all()
     ordered_q = list(reversed(recent_q))
 
+    knw_ids = list(
+        {
+            c.knowledge_id
+            for q in ordered_q
+            if q.answer is not None
+            for c in q.answer.citations
+        }
+    )
+    docs_by_id = (
+        {
+            d.id: d
+            for d in db.scalars(
+                select(KnowledgeDocument).where(KnowledgeDocument.id.in_(knw_ids))
+            ).all()
+        }
+        if knw_ids
+        else {}
+    )
+
     snapshots: list[TicketContextTurnSnapshot] = []
     ai_turns: list[ConversationTurnContext] = []
     for q in ordered_q:
         ans = q.answer
+        citations_permitted = True
+        if ans is not None:
+            for c in ans.citations:
+                doc = docs_by_id.get(c.knowledge_id)
+                if (
+                    doc is None
+                    or doc.publish_status != "PUBLISHED"
+                    or not auth.can_access_knowledge_scope(doc.visibility_scope)
+                ):
+                    citations_permitted = False
+                    break
+
         snapshots.append(
             TicketContextTurnSnapshot(
                 question_id=q.id,
                 answer_id=ans.id if ans else None,
                 question=q.content,
-                answer=ans.content if ans else None,
-                answer_status=ans.status if ans else None,
-                citation_titles=[c.title for c in ans.citations] if ans else [],
+                answer=(ans.content if (ans and citations_permitted) else None),
+                answer_status=(ans.status if ans else None),
+                citation_titles=(
+                    [c.title for c in ans.citations] if (ans and citations_permitted) else []
+                ),
             )
         )
-        if ans is not None:
+        if ans is not None and citations_permitted:
             ai_turns.append(
                 ConversationTurnContext(
                     question=q.content,
@@ -233,24 +275,66 @@ def _extract_authorized_conversation_context(
     return snapshots, ai_turns
 
 
+def _normalize_category(raw: str | None) -> CampusCategoryLiteral:
+    candidate = (raw or "").strip().upper()
+    if candidate in ALL_CAMPUS_CATEGORIES:
+        return candidate  # type: ignore[return-value]
+    return DEFAULT_CAMPUS_CATEGORY
+
+
 def generate_ticket_draft_summary(
     auth: AuthContext,
     body: TicketDraftSummaryRequest,
 ) -> TicketDraftSummaryResponse:
     """
-    先通过短只读事务核对会话归属并提取上下文，释放数据库连接后调用D生成建议摘要；
-    若AI不可用则平滑降级预填原始提问，确保AI故障时用户依然可以顺畅提交人工工单。
+    先通过短只读事务核对会话归属并提取获授权上下文，释放数据库连接后调用D生成建议摘要；
+    支持无成功回答、无 answer_id 或无会话时传入 draft_question 预填，AI异常时平滑降级不阻塞人工建单。
     """
     settings = get_settings()
-    with short_transaction() as db:
-        snapshots, ai_turns = _extract_authorized_conversation_context(
-            db,
-            auth,
-            body.conversation_id,
-            body.answer_id,
-        )
+    snapshots: list[TicketContextTurnSnapshot] = []
+    ai_turns: list[ConversationTurnContext] = []
+    effective_conv_id = body.conversation_id
 
-    fallback_q = snapshots[-1].question if snapshots else "需要人工协助处理校园事务咨询"
+    if effective_conv_id or body.answer_id:
+        with short_transaction() as db:
+            if not effective_conv_id and body.answer_id:
+                ans = db.get(Answer, body.answer_id)
+                if ans is None:
+                    raise AppError(
+                        status_code=404,
+                        code="ANSWER_NOT_FOUND",
+                        message="关联的回答记录不存在",
+                    )
+                if ans.user_id != auth.user_id:
+                    raise AppError(
+                        status_code=403,
+                        code="OBJECT_FORBIDDEN",
+                        message="无权关联他人的回答记录",
+                    )
+                effective_conv_id = ans.conversation_id
+            assert effective_conv_id is not None
+            snapshots, ai_turns = _extract_authorized_conversation_context(
+                db,
+                auth,
+                effective_conv_id,
+                body.answer_id,
+            )
+
+    if body.draft_question:
+        ai_turns = [
+            *ai_turns,
+            ConversationTurnContext(
+                question=body.draft_question,
+                answer="",
+                status="UNANSWERED_DRAFT",
+            ),
+        ]
+
+    fallback_q = (
+        body.draft_question
+        or (snapshots[-1].question if snapshots else None)
+        or "需要人工协助处理校园事务咨询"
+    )
     fallback_title = f"咨询：{fallback_q[:40]}" + ("..." if len(fallback_q) > 40 else "")
 
     try:
@@ -258,7 +342,7 @@ def generate_ticket_draft_summary(
         summary = ai_service.generate_ticket_summary(
             TicketSummaryRequest(
                 request_id=get_current_request_id(),
-                conversation_id=body.conversation_id,
+                conversation_id=effective_conv_id or "",
                 focus_answer_id=body.answer_id,
                 turns=ai_turns,
                 auth_context=auth,
@@ -266,22 +350,22 @@ def generate_ticket_draft_summary(
             )
         )
         return TicketDraftSummaryResponse(
-            conversation_id=body.conversation_id,
+            conversation_id=effective_conv_id,
             answer_id=body.answer_id,
             suggested_title=(summary.title or fallback_title).strip()[:200],
             suggested_question=(summary.question_summary or fallback_q).strip()[:4000],
-            suggested_category=(summary.suggested_category or "GENERAL").strip()[:64],
+            suggested_category=_normalize_category(summary.suggested_category),
             context_preview=snapshots,
             is_ai_generated=True,
-            notice="以上工单摘要由AI根据您的问答记录生成，请核对或修改后确认提交。",
+            notice="以上工单摘要由AI根据您的问题上下文生成，请核对或修改后确认提交。",
         )
     except Exception:
         return TicketDraftSummaryResponse(
-            conversation_id=body.conversation_id,
+            conversation_id=effective_conv_id,
             answer_id=body.answer_id,
             suggested_title=fallback_title,
             suggested_question=fallback_q,
-            suggested_category="GENERAL",
+            suggested_category=DEFAULT_CAMPUS_CATEGORY,
             context_preview=snapshots,
             is_ai_generated=False,
             notice="AI摘要服务暂不可用，已为您预填原始提问内容，确认或补充说明后即可直接提交工单。",
@@ -562,6 +646,57 @@ def list_staff_tickets(
         page=page,
         page_size=page_size,
     )
+
+
+def list_authorized_staff_assignees(
+    db: Session,
+    auth: AuthContext,
+    *,
+    category: str | None = None,
+) -> list[StaffAssigneeOptionResponse]:
+    """返回指定分类（或当前工作人员可见分类）下获授权接收工单的活跃工作人员与管理员列表。"""
+    cat: str | None = None
+    if category and category.strip():
+        cat = category.strip().upper()
+        if cat not in ALL_CAMPUS_CATEGORIES:
+            raise AppError(
+                status_code=422,
+                code="INVALID_CATEGORY",
+                message=f"工单分类无效：{category}",
+            )
+        if not auth.can_handle_ticket_category(cat):
+            raise AppError(
+                status_code=403,
+                code="STAFF_SCOPE_FORBIDDEN",
+                message=f"您未被授权查询分类为 {cat} 的可分派人员",
+            )
+
+    candidate_users = db.scalars(
+        select(User)
+        .options(selectinload(User.roles), selectinload(User.staff_scopes))
+        .where(User.is_active.is_(True))
+        .order_by(User.display_name.asc())
+    ).all()
+
+    items: list[StaffAssigneeOptionResponse] = []
+    for u in candidate_users:
+        r_codes = sorted({r.role_code for r in u.roles})
+        if ROLE_ADMIN not in r_codes and ROLE_STAFF not in r_codes:
+            continue
+        s_codes = sorted({s.scope_code for s in u.staff_scopes})
+        if cat is not None:
+            can_take = ROLE_ADMIN in r_codes or "*" in s_codes or cat in s_codes
+            if not can_take:
+                continue
+        items.append(
+            StaffAssigneeOptionResponse(
+                id=u.id,
+                display_name=u.display_name,
+                roles=r_codes,
+                staff_ticket_scopes=(["*"] if ROLE_ADMIN in r_codes and not s_codes else s_codes),
+            )
+        )
+    return items
 
 
 def get_staff_ticket_detail(

@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.business.schemas.common import ErrorEnvelopeSchema, PageResponse
 from app.business.schemas.ticket import (
+    StaffAssigneeOptionResponse,
     StaffTicketAssignRequest,
     StaffTicketCloseRequest,
     StaffTicketReplyRequest,
@@ -52,6 +53,19 @@ def list_staff_tickets(
         category=category,
         assigned_to_me=assigned_to_me,
     )
+
+
+@router.get(
+    "/assignees",
+    response_model=list[StaffAssigneeOptionResponse],
+    summary="查询指定工单分类下获授权的可分派工作人员与管理员列表",
+)
+def list_staff_assignees(
+    category: str | None = Query(default=None, max_length=64),
+    auth: AuthContext = Depends(require_staff_or_admin),
+    db: Session = Depends(get_db),
+) -> list[StaffAssigneeOptionResponse]:
+    return ticket_service.list_authorized_staff_assignees(db, auth, category=category)
 
 
 @router.get(

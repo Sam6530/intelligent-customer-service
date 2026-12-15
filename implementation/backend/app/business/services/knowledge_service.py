@@ -30,7 +30,12 @@ from app.core.storage import (
     save_controlled_upload,
 )
 from app.core.time import utc_now
-from app.identity.contracts import ALL_VISIBILITY_SCOPES, AuthContext
+from app.identity.contracts import (
+    ALL_CAMPUS_CATEGORIES,
+    ALL_VISIBILITY_SCOPES,
+    DEFAULT_CAMPUS_CATEGORY,
+    AuthContext,
+)
 from app.models.knowledge import (
     KnowledgeChunk,
     KnowledgeDocument,
@@ -183,20 +188,18 @@ def _enqueue_index_task_in_tx(
     """在当前短事务内幂等写入或复用数据库索引任务，返回事务提交后通知D的请求参数。"""
     settings = get_settings()
     now = utc_now()
-    dedup_key = f"{task_type}:{doc.id}:v{doc.current_version}"
+    dedup_key = f"{task_type}:{doc.id}:v{doc.current_version}:seq{doc.lifecycle_seq}"
 
-    if task_type == "BUILD_INDEX":
-        # 将同一知识旧版本尚未执行的排队BUILD_INDEX任务标记为SUPERSEDED
-        db.execute(
-            update(KnowledgeIndexTask)
-            .where(
-                KnowledgeIndexTask.knowledge_id == doc.id,
-                KnowledgeIndexTask.task_type == "BUILD_INDEX",
-                KnowledgeIndexTask.version != doc.current_version,
-                KnowledgeIndexTask.status == "PENDING",
-            )
-            .values(status="SUPERSEDED", finished_at=now, updated_at=now)
+    # 将同一知识所有旧生命周期代次尚未执行的排队任务（含旧 BUILD_INDEX 与旧 DEACTIVATE_INDEX）统一归档为 SUPERSEDED
+    db.execute(
+        update(KnowledgeIndexTask)
+        .where(
+            KnowledgeIndexTask.knowledge_id == doc.id,
+            KnowledgeIndexTask.lifecycle_seq < doc.lifecycle_seq,
+            KnowledgeIndexTask.status == "PENDING",
         )
+        .values(status="SUPERSEDED", finished_at=now, updated_at=now)
+    )
 
     existing_pending = db.scalar(
         select(KnowledgeIndexTask)
@@ -214,6 +217,7 @@ def _enqueue_index_task_in_tx(
             task_type=task_type,
             knowledge_id=doc.id,
             version=doc.current_version,
+            lifecycle_seq=doc.lifecycle_seq,
             visibility_scope=doc.visibility_scope,
             dedup_key=dedup_key,
             status="PENDING",
@@ -525,6 +529,14 @@ def create_knowledge_with_upload(
             code="INVALID_VISIBILITY_SCOPE",
             message=f"可见范围无效：{visibility_scope}",
         )
+    cat_upper = (category or DEFAULT_CAMPUS_CATEGORY).strip().upper()
+    if cat_upper not in ALL_CAMPUS_CATEGORIES:
+        allowed_cats = "、".join(sorted(ALL_CAMPUS_CATEGORIES))
+        raise AppError(
+            status_code=422,
+            code="INVALID_CATEGORY",
+            message=f"知识分类无效：{category}（可选值：{allowed_cats}）",
+        )
     stored = save_controlled_upload(file_obj, original_filename)
     effective_content = (
         content.strip()
@@ -537,7 +549,7 @@ def create_knowledge_with_upload(
     )
     req = KnowledgeCreateRequest(
         title=title,
-        category=category,
+        category=cat_upper,  # type: ignore[arg-type]
         summary=summary,
         content=effective_content,
         source_name=source_name,
@@ -599,6 +611,7 @@ def update_knowledge(
     process_req: KnowledgeProcessRequest | None = None
     if changed:
         doc.current_version += 1
+        doc.lifecycle_seq += 1
         doc.updated_by = auth.user_id
         doc.updated_at = utc_now()
         doc.index_status = "PENDING"
@@ -666,6 +679,7 @@ def publish_knowledge(
         )
 
     now = utc_now()
+    doc.lifecycle_seq += 1
     doc.publish_status = "PUBLISHED"
     doc.published_at = now
     doc.disabled_at = None
@@ -718,6 +732,7 @@ def disable_knowledge(
         )
 
     now = utc_now()
+    doc.lifecycle_seq += 1
     doc.publish_status = "DISABLED"
     doc.disabled_at = now
     doc.updated_by = auth.user_id
@@ -769,6 +784,7 @@ def reindex_knowledge(
             message="仅已发布状态的知识支持重新触发索引构建",
         )
 
+    doc.lifecycle_seq += 1
     doc.index_status = "PENDING"
     doc.index_error = None
     doc.updated_by = auth.user_id

@@ -347,6 +347,7 @@ def test_knowledge_upload_state_machine_and_worker_task_persistence(
     status_done = complete_index_task(
         claimed_2.task_id,
         worker_id="worker-b",
+        attempt_count=claimed_2.attempt_count,
         chunks=[
             ChunkDraft(chunk_index=0, content="核验流程第一步：核对困难认定等级。"),
             ChunkDraft(chunk_index=1, content="核验流程第二步：学院公示不少于5个工作日。"),
@@ -362,6 +363,7 @@ def test_knowledge_upload_state_machine_and_worker_task_persistence(
     assert complete_index_task(
         claimed_3.task_id,
         worker_id="worker-b",
+        attempt_count=claimed_3.attempt_count,
         chunks=[
             ChunkDraft(chunk_index=0, content="核验流程第一步：核对困难认定等级。"),
             ChunkDraft(chunk_index=1, content="核验流程第二步：学院公示不少于5个工作日。"),
@@ -391,6 +393,7 @@ def test_knowledge_upload_state_machine_and_worker_task_persistence(
         res_state = fail_index_task(
             t.task_id,
             worker_id="worker-fail",
+            attempt_count=t.attempt_count,
             error_code="PARSE_ERROR",
             error_message="模拟文档损坏解析失败",
             retryable=True,
@@ -1169,3 +1172,430 @@ def test_openapi_contract_pagination_bounds_and_ai_fallback(
     assert degraded_draft.status_code == 200
     assert degraded_draft.json()["is_ai_generated"] is False
     assert "宿舍空调无法制冷怎么报修" in degraded_draft.json()["suggested_question"]
+
+
+def test_worker_fencing_stale_lease_terminal_protection_and_late_deactivate(
+    app_instance,
+    clean_env_and_db: ContractStubAIService,
+) -> None:
+    """
+    针对 PR #2 评审第 5 项 Worker 缺陷的专项回归测试：
+    1. 旧 Worker 租约过期、新 Worker 接管并 SUCCEEDED 后，旧 Worker 迟到调用 fail_index_task / complete_index_task 被 STALE_TERMINAL 拦截，终态绝不回退为 PENDING；
+    2. 新 Worker 仍在 PROCESSING 期间，旧 Worker 或同 Worker 旧代次迟到上报均被 STALE_WORKER / STALE_ATTEMPT 拦截；
+    3. 租约已过期的尝试直接上报被 LEASE_EXPIRED 拦截；
+    4. 旧停用任务（DEACTIVATE_INDEX）在知识已重新发布并完成新索引后迟到完成，被标记为 SUPERSEDED，绝不失活重新发布后的新索引切片。
+    """
+    admin_client, _, admin_csrf = create_seeded_session_client(
+        app_instance,
+        username="admin_fencing",
+        display_name="管理员",
+        roles=[ROLE_ADMIN],
+    )
+    headers = {"X-CSRF-Token": admin_csrf}
+
+    knw_id = admin_client.post(
+        "/api/admin/knowledge",
+        json={
+            "title": "校园网认证排障指南",
+            "category": "NETWORK_CARD",
+            "content": "校园网请开启DHCP自动获取IP地址。",
+            "source_name": "信息化处",
+            "visibility_scope": "PUBLIC",
+        },
+        headers=headers,
+    ).json()["id"]
+    admin_client.post(f"/api/admin/knowledge/{knw_id}/publish", headers=headers)
+
+    # 场景 1 & 3：旧 Worker 租约过期后直接上报被 LEASE_EXPIRED 拒绝；新 Worker 接管完成后旧 Worker 迟到报错不能改回 PENDING
+    old_claim = claim_next_index_task("worker-old", lease_seconds=-1)
+    assert old_claim is not None
+    assert old_claim.attempt_count == 1
+
+    assert (
+        fail_index_task(
+            old_claim.task_id,
+            worker_id="worker-old",
+            attempt_count=old_claim.attempt_count,
+            error_code="TIMEOUT",
+            error_message="租约已过期才迟到报错",
+        )
+        == "LEASE_EXPIRED"
+    )
+    assert (
+        complete_index_task(
+            old_claim.task_id,
+            worker_id="worker-old",
+            attempt_count=old_claim.attempt_count,
+            chunks=[ChunkDraft(chunk_index=0, content="过期写入")],
+        )
+        == "LEASE_EXPIRED"
+    )
+
+    # 新 Worker 接管（attempt_count=2）
+    new_claim = claim_next_index_task("worker-new", lease_seconds=60)
+    assert new_claim is not None
+    assert new_claim.task_id == old_claim.task_id
+    assert new_claim.attempt_count == 2
+
+    # 场景 2：新 Worker 仍在 PROCESSING 时，旧 Worker 或同 Worker 旧代次上报均被拦截
+    assert (
+        fail_index_task(
+            old_claim.task_id,
+            worker_id="worker-old",
+            attempt_count=1,
+            error_code="LATE_FAIL",
+            error_message="旧Worker干扰",
+        )
+        == "STALE_WORKER"
+    )
+    assert (
+        fail_index_task(
+            old_claim.task_id,
+            worker_id="worker-new",
+            attempt_count=1,
+            error_code="LATE_ATTEMPT",
+            error_message="同进程旧代次干扰",
+        )
+        == "STALE_ATTEMPT"
+    )
+
+    # 新 Worker 正常完成 -> SUCCEEDED
+    assert (
+        complete_index_task(
+            new_claim.task_id,
+            worker_id="worker-new",
+            attempt_count=new_claim.attempt_count,
+            chunks=[ChunkDraft(chunk_index=0, content="校园网请开启DHCP自动获取IP地址。")],
+        )
+        == "SUCCEEDED"
+    )
+
+    # 关键复现点：新 Worker 已 SUCCEEDED 后，旧 Worker 迟到报告失败，绝不能把 SUCCEEDED 改回 PENDING！
+    late_fail_res = fail_index_task(
+        old_claim.task_id,
+        worker_id="worker-old",
+        attempt_count=old_claim.attempt_count,
+        error_code="STALE_ERR",
+        error_message="旧Worker在SUCCEEDED之后迟到报错",
+        retryable=True,
+    )
+    assert late_fail_res == "STALE_TERMINAL"
+
+    with short_transaction() as db:
+        t_row = db.get(KnowledgeIndexTask, old_claim.task_id)
+        d_row = db.get(KnowledgeDocument, knw_id)
+        assert t_row is not None and t_row.status == "SUCCEEDED"
+        assert d_row is not None and d_row.index_status == "READY"
+
+    # 场景 4：管理员停用产生 DEACTIVATE_INDEX 并被慢 Worker 领取（租约仍有效）；
+    # 随后管理员重新发布该知识并由新 Worker 完成建索引；慢 Worker 此时迟到完成旧停用任务，不能影响新索引！
+    admin_client.post(f"/api/admin/knowledge/{knw_id}/disable", headers=headers)
+    slow_deact = claim_next_index_task("worker-slow-deact", lease_seconds=120)
+    assert slow_deact is not None
+    assert slow_deact.task_type == "DEACTIVATE_INDEX"
+
+    # 重新发布并完成新一轮 BUILD_INDEX
+    admin_client.post(f"/api/admin/knowledge/{knw_id}/publish", headers=headers)
+    repub_build = claim_next_index_task("worker-fast-build", lease_seconds=120)
+    assert repub_build is not None
+    assert repub_build.task_type == "BUILD_INDEX"
+    assert (
+        complete_index_task(
+            repub_build.task_id,
+            worker_id="worker-fast-build",
+            attempt_count=repub_build.attempt_count,
+            chunks=[ChunkDraft(chunk_index=0, content="重新发布后的有效切片内容。")],
+        )
+        == "SUCCEEDED"
+    )
+
+    # 慢 Worker 在有效租约内迟到完成旧 DEACTIVATE_INDEX -> 必须被 lifecycle_seq 隔离为 SUPERSEDED
+    late_deact_res = complete_index_task(
+        slow_deact.task_id,
+        worker_id="worker-slow-deact",
+        attempt_count=slow_deact.attempt_count,
+    )
+    assert late_deact_res == "SUPERSEDED"
+
+    with short_transaction() as db:
+        active_chunks = db.scalars(
+            select(KnowledgeChunk).where(
+                KnowledgeChunk.knowledge_id == knw_id,
+                KnowledgeChunk.is_active.is_(True),
+            )
+        ).all()
+        d_row2 = db.get(KnowledgeDocument, knw_id)
+        assert len(active_chunks) == 1
+        assert active_chunks[0].content == "重新发布后的有效切片内容。"
+        assert d_row2 is not None
+        assert d_row2.publish_status == "PUBLISHED"
+        assert d_row2.index_status == "READY"
+
+
+def test_c_and_a_coordination_anon_session_reverify_history_filter_and_manual_ticket(
+    app_instance,
+    clean_env_and_db: ContractStubAIService,
+) -> None:
+    """
+    针对 PR #2 C角色(Qiekan088)与A对接要求的专项验证：
+    1. user_sessions.user_id 允许为空（匿名 CSRF 会话），匿名查阅公开知识 200，访问需登录接口 401；
+    2. 问答保存事务中调用 reverify_auth_context：生成期间会话退出(401)或角色降权导致越权引用(403)均拦截不保存；
+    3. 加载最近五轮历史时按当前权限复查引用，已失去访问权限的知识不会通过历史上下文再次进入模型；
+    4. 工单 category 枚举校验、默认 GENERAL、工作人员 '*' 全分类授权及无成功回答/无 answer_id 时的人工建单。
+    """
+    from datetime import timedelta
+    import secrets
+    from sqlalchemy import delete
+    from app.core.ids import new_opaque_id
+    from app.core.time import utc_now
+    from app.identity.deps import hash_session_token
+    from app.models.identity import UserRole, UserSession
+
+    stub_ai = clean_env_and_db
+    admin_client, _, admin_csrf = create_seeded_session_client(
+        app_instance,
+        username="admin_coord",
+        display_name="管理员",
+        roles=[ROLE_ADMIN],
+    )
+    dual_client, dual_user_id, dual_csrf = create_seeded_session_client(
+        app_instance,
+        username="dual_user",
+        display_name="兼职助管同学",
+        roles=[ROLE_STUDENT, ROLE_STAFF],
+        staff_scopes=["ACADEMIC"],
+    )
+    wildcard_staff_client, _, wildcard_csrf = create_seeded_session_client(
+        app_instance,
+        username="wildcard_staff",
+        display_name="综合服务台老师",
+        roles=[ROLE_STAFF],
+        staff_scopes=["*"],
+    )
+
+    # 1. 验证 user_sessions.user_id = None 的匿名 CSRF 会话在真实 MySQL 正常落库与解析
+    raw_anon_tok = f"anon_{secrets.token_urlsafe(18)}"
+    with short_transaction() as db:
+        db.add(
+            UserSession(
+                id=new_opaque_id("ses"),
+                session_token_hash=hash_session_token(raw_anon_tok),
+                csrf_token="csrf_anon_prelogin",
+                user_id=None,
+                expires_at=utc_now() + timedelta(seconds=600),
+            )
+        )
+    anon_session_client = TestClient(app_instance)
+    anon_session_client.cookies.set("ics_session", raw_anon_tok)
+    assert anon_session_client.get("/api/knowledge").status_code == 200
+    assert (
+        anon_session_client.post(
+            "/api/conversations",
+            json={},
+            headers={"X-CSRF-Token": "csrf_anon_prelogin"},
+        ).status_code
+        == 401
+    )
+
+    # 准备一篇 STAFF 专属知识与一篇 PUBLIC 知识并完成索引
+    staff_knw_id = admin_client.post(
+        "/api/admin/knowledge",
+        json={
+            "title": "教务助管内部核查口令规程",
+            "category": "ACADEMIC",
+            "content": "教务助管内部核查专用流程：先查验存档编号STAFF_ONLY_99。",
+            "source_name": "教务内部规程",
+            "visibility_scope": "STAFF",
+        },
+        headers={"X-CSRF-Token": admin_csrf},
+    ).json()["id"]
+    admin_client.post(
+        f"/api/admin/knowledge/{staff_knw_id}/publish",
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+
+    pub_knw_id = admin_client.post(
+        "/api/admin/knowledge",
+        json={
+            "title": "通用证明自助打印指南",
+            "category": "STUDENT_AFFAIRS",
+            "content": "在读证明可持校园卡至综合楼一楼自助打印机打印。",
+            "source_name": "学工部指南",
+            "visibility_scope": "PUBLIC",
+        },
+        headers={"X-CSRF-Token": admin_csrf},
+    ).json()["id"]
+    admin_client.post(
+        f"/api/admin/knowledge/{pub_knw_id}/publish",
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+    assert stub_ai.process_one_pending_task_with_stub_worker() == "SUCCEEDED"
+    assert stub_ai.process_one_pending_task_with_stub_worker() == "SUCCEEDED"
+
+    # dual_user 当前拥有 staff 角色，第 1 轮合法提问获得 STAFF 知识的回答
+    conv_id = dual_client.post(
+        "/api/conversations",
+        json={"title": "权限动态变化测试"},
+        headers={"X-CSRF-Token": dual_csrf},
+    ).json()["id"]
+    turn1 = dual_client.post(
+        f"/api/conversations/{conv_id}/messages",
+        json={"request_id": "req_coord_t1", "question": "教务助管内部核查专用流程是什么？"},
+        headers={"X-CSRF-Token": dual_csrf},
+    )
+    assert turn1.status_code == 200
+    assert turn1.json()["citations"][0]["knowledge_id"] == staff_knw_id
+
+    # 2. 模拟第 2 轮提问在 AI 生成期间管理员撤销了该用户的 staff 角色（仅保留 student），
+    #    验证保存短事务 reverify_auth_context 重新加载最新角色并拦截 STAFF 引用（403 CITATION_FORBIDDEN，不落库）
+    captured_histories: list[list[str]] = []
+
+    class MidFlightDemoteAndCaptureAI:
+        def __init__(self, demote_during_call: bool) -> None:
+            self.demote_during_call = demote_during_call
+
+        def notify_knowledge_task(self, req: KnowledgeProcessRequest) -> KnowledgeProcessReceipt:
+            return stub_ai.notify_knowledge_task(req)
+
+        def generate_ticket_summary(self, req: TicketSummaryRequest) -> TicketSummaryResult:
+            return stub_ai.generate_ticket_summary(req)
+
+        def generate_answer(self, req: GenerateAnswerRequest) -> GenerateAnswerResult:
+            captured_histories.append([h.answer for h in req.history])
+            result = stub_ai.generate_answer(req)
+            if self.demote_during_call:
+                with short_transaction() as db:
+                    db.execute(
+                        delete(UserRole).where(
+                            UserRole.user_id == dual_user_id,
+                            UserRole.role_code == ROLE_STAFF,
+                        )
+                    )
+            return result
+
+    hook_ai = MidFlightDemoteAndCaptureAI(demote_during_call=True)
+    set_ai_service_override(hook_ai)
+
+    demoted_mid_flight = dual_client.post(
+        f"/api/conversations/{conv_id}/messages",
+        json={"request_id": "req_coord_t2", "question": "再确认一次教务助管内部核查专用流程"},
+        headers={"X-CSRF-Token": dual_csrf},
+    )
+    assert demoted_mid_flight.status_code == 403
+    assert demoted_mid_flight.json()["error"]["code"] == "CITATION_FORBIDDEN"
+
+    # 3. 此时该用户仅剩 student 角色；发起第 3 轮普通提问时，第 1 轮含 STAFF 引用的历史回答必须被过滤，不进入模型上下文！
+    hook_ai.demote_during_call = False
+    captured_histories.clear()
+    turn3 = dual_client.post(
+        f"/api/conversations/{conv_id}/messages",
+        json={"request_id": "req_coord_t3", "question": "在读证明自助打印机在哪里？"},
+        headers={"X-CSRF-Token": dual_csrf},
+    )
+    assert turn3.status_code == 200
+    assert turn3.json()["citations"][0]["knowledge_id"] == pub_knw_id
+    assert len(captured_histories) == 1
+    assert all("STAFF_ONLY_99" not in ans_txt for ans_txt in captured_histories[0])
+
+    # 4. 验证模拟生成期间用户退出登录（会话撤销），保存前复查返回 401 SESSION_INVALID 且不保存回答
+    class LogoutMidFlightAI:
+        def notify_knowledge_task(self, req: KnowledgeProcessRequest) -> KnowledgeProcessReceipt:
+            return stub_ai.notify_knowledge_task(req)
+
+        def generate_ticket_summary(self, req: TicketSummaryRequest) -> TicketSummaryResult:
+            return stub_ai.generate_ticket_summary(req)
+
+        def generate_answer(self, req: GenerateAnswerRequest) -> GenerateAnswerResult:
+            res = stub_ai.generate_answer(req)
+            if req.auth_context.session_id:
+                with short_transaction() as db:
+                    s_row = db.get(UserSession, req.auth_context.session_id)
+                    if s_row is not None:
+                        s_row.revoked_at = utc_now()
+            return res
+
+    temp_client, _, temp_csrf = create_seeded_session_client(
+        app_instance,
+        username="stu_logout_race",
+        display_name="临时学生",
+        roles=[ROLE_STUDENT],
+    )
+    temp_conv_id = temp_client.post(
+        "/api/conversations",
+        json={},
+        headers={"X-CSRF-Token": temp_csrf},
+    ).json()["id"]
+    set_ai_service_override(LogoutMidFlightAI())
+    logout_race_resp = temp_client.post(
+        f"/api/conversations/{temp_conv_id}/messages",
+        json={"request_id": "req_logout_race", "question": "在读证明自助打印机在哪里？"},
+        headers={"X-CSRF-Token": temp_csrf},
+    )
+    assert logout_race_resp.status_code == 401
+    assert logout_race_resp.json()["error"]["code"] == "SESSION_INVALID"
+
+    set_ai_service_override(stub_ai)
+
+    # 5. 验证无成功回答、无 answer_id（如 AI 超时失败后前端保留原问题）时的摘要预览与人工建单、默认分类 GENERAL 及 '*' 工作人员授权
+    empty_conv_id = dual_client.post(
+        "/api/conversations",
+        json={},
+        headers={"X-CSRF-Token": dual_csrf},
+    ).json()["id"]
+    draft_no_ans = dual_client.post(
+        "/api/tickets/draft-summary",
+        json={
+            "conversation_id": empty_conv_id,
+            "draft_question": "AI超时未能回答：请问外地实习期间医保异地备案怎么办理？",
+        },
+        headers={"X-CSRF-Token": dual_csrf},
+    )
+    assert draft_no_ans.status_code == 200
+    assert "医保异地备案" in draft_no_ans.json()["suggested_question"]
+
+    # 不传 category（默认 GENERAL）、不传 answer_id、甚至不传 conversation_id 均可人工建单
+    manual_tkt = dual_client.post(
+        "/api/tickets",
+        json={
+            "request_id": "req_manual_tkt_no_ans",
+            "title": "外地实习医保备案咨询",
+            "confirmed_question": "请问外地实习期间校医院公费医疗或医保异地备案需要哪些手续？",
+        },
+        headers={"X-CSRF-Token": dual_csrf},
+    )
+    assert manual_tkt.status_code == 201
+    assert manual_tkt.json()["category"] == "GENERAL"
+    assert manual_tkt.json()["answer_id"] is None
+    manual_tkt_id = manual_tkt.json()["id"]
+
+    # 非法 category 枚举值被 422 拦截
+    bad_cat_tkt = dual_client.post(
+        "/api/tickets",
+        json={
+            "request_id": "req_bad_cat",
+            "title": "非法分类",
+            "confirmed_question": "测试",
+            "category": "NON_EXISTENT_CATEGORY",
+        },
+        headers={"X-CSRF-Token": dual_csrf},
+    )
+    assert bad_cat_tkt.status_code == 422
+
+    # 拥有 '*' 全分类授权的综合服务台老师可查看并认领 GENERAL 工单，同时可查询可分派人员列表
+    assignees_resp = wildcard_staff_client.get(
+        "/api/staff/tickets/assignees",
+        params={"category": "GENERAL"},
+    )
+    assert assignees_resp.status_code == 200
+    assert len(assignees_resp.json()) >= 2  # 包含 admin 与 '*' 授权工作人员
+
+    wc_list = wildcard_staff_client.get("/api/staff/tickets")
+    assert wc_list.status_code == 200
+    assert any(item["id"] == manual_tkt_id for item in wc_list.json()["items"])
+    wc_claim = wildcard_staff_client.post(
+        f"/api/staff/tickets/{manual_tkt_id}/assign",
+        json={},
+        headers={"X-CSRF-Token": wildcard_csrf},
+    )
+    assert wc_claim.status_code == 200
+    assert wc_claim.json()["status"] == "ASSIGNED"

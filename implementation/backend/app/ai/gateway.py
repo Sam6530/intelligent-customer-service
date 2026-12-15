@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import and_, delete, or_, select, update
 from sqlalchemy.orm import Session
@@ -17,7 +17,7 @@ from app.core.config import get_settings
 from app.core.database import short_transaction
 from app.core.ids import new_opaque_id
 from app.core.storage import resolve_controlled_upload_path
-from app.core.time import utc_now
+from app.core.time import ensure_utc, utc_now
 from app.identity.contracts import AuthContext
 from app.models.knowledge import (
     KnowledgeChunk,
@@ -25,6 +25,8 @@ from app.models.knowledge import (
     KnowledgeIndexTask,
     KnowledgeVersion,
 )
+
+TERMINAL_TASK_STATES = frozenset({"SUCCEEDED", "FAILED", "SUPERSEDED"})
 
 
 def has_pending_published_knowledge(auth_context: AuthContext, db: Session | None = None) -> bool:
@@ -223,14 +225,65 @@ def load_knowledge_version_for_worker(
         )
 
 
+def _is_task_matching_current_doc_lifecycle(
+    task: KnowledgeIndexTask,
+    doc: KnowledgeDocument | None,
+) -> bool:
+    """检查任务是否仍属于知识主表当前的生命周期代次与目标状态。"""
+    if doc is None:
+        return False
+    if task.lifecycle_seq != doc.lifecycle_seq:
+        return False
+    if task.task_type == "BUILD_INDEX":
+        return doc.publish_status == "PUBLISHED" and doc.current_version == task.version
+    if task.task_type == "DEACTIVATE_INDEX":
+        return doc.publish_status == "DISABLED"
+    return False
+
+
+def _verify_active_claim(
+    task: KnowledgeIndexTask | None,
+    *,
+    worker_id: str,
+    attempt_count: int,
+    now: datetime,
+) -> str | None:
+    """
+    严格围栏校验（Fencing Validation）：
+    1. 终态任务（SUCCEEDED / FAILED / SUPERSEDED）不可被任何迟到尝试覆盖；
+    2. 任务当前必须处于 PROCESSING 状态；
+    3. 报告者必须匹配当前领取者 worker_id；
+    4. 报告代次必须匹配当前领取代次 attempt_count；
+    5. 当前租约 lease_expires_at 必须尚未过期。
+    返回 None 表示校验通过；否则返回稳定拒绝状态码且调用方不得修改业务状态。
+    """
+    if task is None:
+        return "NOT_FOUND"
+    if task.status in TERMINAL_TASK_STATES:
+        return "STALE_TERMINAL"
+    if task.status != "PROCESSING":
+        return "STALE_STATUS"
+    if not worker_id or task.worker_id != worker_id:
+        return "STALE_WORKER"
+    if task.attempt_count != attempt_count:
+        return "STALE_ATTEMPT"
+    lease_exp = ensure_utc(task.lease_expires_at)
+    if lease_exp is None or lease_exp <= now:
+        return "LEASE_EXPIRED"
+    return None
+
+
 def claim_next_index_task(
     worker_id: str,
     *,
     lease_seconds: int | None = None,
 ) -> ClaimedIndexTask | None:
-    """Worker从数据库任务表安全领取任务（使用 FOR UPDATE SKIP LOCKED，并支持租约超时的崩溃任务恢复）。"""
+    """Worker从数据库任务表安全领取任务（使用 FOR UPDATE SKIP LOCKED，支持租约超时的崩溃任务恢复与过时代次自动归档）。"""
+    if not worker_id or not worker_id.strip():
+        raise ValueError("worker_id 不能为空")
+    clean_worker_id = worker_id.strip()
     settings = get_settings()
-    lease = lease_seconds or settings.worker_lease_seconds
+    lease = settings.worker_lease_seconds if lease_seconds is None else lease_seconds
 
     with short_transaction() as session:
         while True:
@@ -258,6 +311,19 @@ def claim_next_index_task(
             if task is None:
                 return None
 
+            doc = session.scalar(
+                select(KnowledgeDocument)
+                .where(KnowledgeDocument.id == task.knowledge_id)
+                .with_for_update()
+            )
+            # 若该任务已被更新的发布/停用/改版代次取代，直接归档为SUPERSEDED，不干扰新状态
+            if not _is_task_matching_current_doc_lifecycle(task, doc):
+                task.status = "SUPERSEDED"
+                task.lease_expires_at = None
+                task.finished_at = now
+                session.flush()
+                continue
+
             # 若崩溃恢复的任务已达到重试上限，则归档为FAILED并继续扫描下一条
             if task.attempt_count >= task.max_attempts:
                 task.status = "FAILED"
@@ -265,33 +331,22 @@ def claim_next_index_task(
                 task.finished_at = now
                 task.error_code = task.error_code or "WORKER_LEASE_EXHAUSTED"
                 task.error_message = (
-                    task.error_message or "后台索引任务多次超时未完成，已达最大重试次数"
+                    task.error_message or "后台索引任务多次租约超时未完成，已达最大重试次数"
                 )
-                doc = session.get(KnowledgeDocument, task.knowledge_id)
-                if (
-                    doc is not None
-                    and task.task_type == "BUILD_INDEX"
-                    and doc.current_version == task.version
-                    and doc.publish_status == "PUBLISHED"
-                ):
+                if doc is not None and task.task_type == "BUILD_INDEX":
                     doc.index_status = "FAILED"
                     doc.index_error = task.error_message
                 session.flush()
                 continue
 
+            lease_until = now + timedelta(seconds=lease)
             task.status = "PROCESSING"
             task.attempt_count += 1
-            task.worker_id = worker_id
+            task.worker_id = clean_worker_id
             task.started_at = now
-            task.lease_expires_at = now + timedelta(seconds=lease)
+            task.lease_expires_at = lease_until
 
-            doc = session.get(KnowledgeDocument, task.knowledge_id)
-            if (
-                doc is not None
-                and task.task_type == "BUILD_INDEX"
-                and doc.current_version == task.version
-                and doc.publish_status == "PUBLISHED"
-            ):
+            if doc is not None and task.task_type == "BUILD_INDEX":
                 doc.index_status = "PROCESSING"
                 doc.index_error = None
 
@@ -301,19 +356,25 @@ def claim_next_index_task(
                 task_type=task.task_type,  # type: ignore[arg-type]
                 knowledge_id=task.knowledge_id,
                 version=task.version,
+                lifecycle_seq=task.lifecycle_seq,
                 visibility_scope=task.visibility_scope,
+                worker_id=clean_worker_id,
                 attempt_count=task.attempt_count,
                 max_attempts=task.max_attempts,
+                lease_expires_at=lease_until,
             )
 
 
-def complete_index_task(
+def renew_index_task_lease(
     task_id: str,
     *,
     worker_id: str,
-    chunks: Sequence[ChunkDraft] = (),
-) -> str:
-    """Worker处理成功后原子回写切片与索引状态；同一知识版本重复处理不会产生重复有效索引。"""
+    attempt_count: int,
+    lease_seconds: int | None = None,
+) -> bool:
+    """长文档解析时续期当前有效租约；同样校验领取者、领取代次、有效租约与PROCESSING状态。"""
+    settings = get_settings()
+    lease = settings.worker_lease_seconds if lease_seconds is None else lease_seconds
     with short_transaction() as session:
         now = utc_now()
         task = session.scalar(
@@ -321,21 +382,58 @@ def complete_index_task(
             .where(KnowledgeIndexTask.id == task_id)
             .with_for_update()
         )
-        if task is None:
-            return "NOT_FOUND"
-        if task.status in ("SUCCEEDED", "SUPERSEDED"):
-            return task.status
+        rejection = _verify_active_claim(
+            task,
+            worker_id=worker_id,
+            attempt_count=attempt_count,
+            now=now,
+        )
+        if rejection is not None or task is None:
+            return False
+        task.lease_expires_at = now + timedelta(seconds=lease)
+        return True
+
+
+def complete_index_task(
+    task_id: str,
+    *,
+    worker_id: str,
+    attempt_count: int,
+    chunks: Sequence[ChunkDraft] = (),
+) -> str:
+    """
+    Worker处理成功后原子回写切片与索引状态：
+    - 校验当前领取者、领取代次、有效租约和任务状态，终态不能被旧尝试覆盖；
+    - 校验 lifecycle_seq，旧停用任务或旧建索引任务迟到执行时标记为 SUPERSEDED，绝不影响重新发布后的新索引。
+    """
+    with short_transaction() as session:
+        now = utc_now()
+        task = session.scalar(
+            select(KnowledgeIndexTask)
+            .where(KnowledgeIndexTask.id == task_id)
+            .with_for_update()
+        )
+        rejection = _verify_active_claim(
+            task,
+            worker_id=worker_id,
+            attempt_count=attempt_count,
+            now=now,
+        )
+        if rejection is not None:
+            return rejection
+        assert task is not None
 
         doc = session.scalar(
             select(KnowledgeDocument)
             .where(KnowledgeDocument.id == task.knowledge_id)
             .with_for_update()
         )
-        if doc is None:
+        if not _is_task_matching_current_doc_lifecycle(task, doc):
             task.status = "SUPERSEDED"
             task.finished_at = now
             task.lease_expires_at = None
             return "SUPERSEDED"
+        assert doc is not None
 
         if task.task_type == "DEACTIVATE_INDEX":
             session.execute(
@@ -344,20 +442,11 @@ def complete_index_task(
                 .values(is_active=False)
             )
             task.status = "SUCCEEDED"
-            task.worker_id = worker_id
             task.finished_at = now
             task.lease_expires_at = None
             return "SUCCEEDED"
 
-        # BUILD_INDEX：复查当前知识是否仍处于PUBLISHED且版本未被新版本覆盖
-        if doc.publish_status != "PUBLISHED" or doc.current_version != task.version:
-            task.status = "SUPERSEDED"
-            task.worker_id = worker_id
-            task.finished_at = now
-            task.lease_expires_at = None
-            return "SUPERSEDED"
-
-        # 原子停用旧切片并清理同版本残留切片，杜绝重复有效索引
+        # BUILD_INDEX：原子停用旧切片并清理同版本残留切片，杜绝重复有效索引
         session.execute(
             update(KnowledgeChunk)
             .where(KnowledgeChunk.knowledge_id == doc.id)
@@ -397,13 +486,12 @@ def complete_index_task(
         doc.index_error = None
 
         task.status = "SUCCEEDED"
-        task.worker_id = worker_id
         task.finished_at = now
         task.lease_expires_at = None
         task.error_code = None
         task.error_message = None
 
-        # 将同知识同版本其余排队的重复BUILD_INDEX任务合并标记为SUPERSEDED
+        # 将同知识同代次其余排队的重复BUILD_INDEX任务合并标记为SUPERSEDED
         session.execute(
             update(KnowledgeIndexTask)
             .where(
@@ -422,12 +510,17 @@ def fail_index_task(
     task_id: str,
     *,
     worker_id: str,
+    attempt_count: int,
     error_code: str,
     error_message: str,
     retryable: bool = True,
     retry_delay_seconds: int = 15,
 ) -> str:
-    """Worker处理失败回写：未达重试上限时安排退避重试，否则标记FAILED并同步知识index_status。"""
+    """
+    Worker处理失败回写：
+    - 严格校验当前领取者、领取代次、有效租约与PROCESSING状态，绝不允许旧Worker把已完成(SUCCEEDED)或新Worker处理中的任务改回PENDING或FAILED；
+    - 若知识已进入新生命周期代次，直接归档为SUPERSEDED，不污染当前知识的index_status。
+    """
     with short_transaction() as session:
         now = utc_now()
         task = session.scalar(
@@ -435,28 +528,41 @@ def fail_index_task(
             .where(KnowledgeIndexTask.id == task_id)
             .with_for_update()
         )
-        if task is None:
-            return "NOT_FOUND"
+        rejection = _verify_active_claim(
+            task,
+            worker_id=worker_id,
+            attempt_count=attempt_count,
+            now=now,
+        )
+        if rejection is not None:
+            return rejection
+        assert task is not None
 
-        task.worker_id = worker_id
+        doc = session.scalar(
+            select(KnowledgeDocument)
+            .where(KnowledgeDocument.id == task.knowledge_id)
+            .with_for_update()
+        )
         task.error_code = error_code[:64]
         task.error_message = error_message[:500]
         task.lease_expires_at = None
 
+        if not _is_task_matching_current_doc_lifecycle(task, doc):
+            task.status = "SUPERSEDED"
+            task.finished_at = now
+            return "SUPERSEDED"
+        assert doc is not None
+
         if retryable and task.attempt_count < task.max_attempts:
             backoff = retry_delay_seconds * max(1, task.attempt_count)
             task.status = "PENDING"
+            task.worker_id = None
             task.next_run_at = now + timedelta(seconds=backoff)
             return "RETRY_SCHEDULED"
 
         task.status = "FAILED"
         task.finished_at = now
-        doc = session.get(KnowledgeDocument, task.knowledge_id)
-        if (
-            doc is not None
-            and task.task_type == "BUILD_INDEX"
-            and doc.current_version == task.version
-        ):
+        if task.task_type == "BUILD_INDEX":
             doc.index_status = "FAILED"
             doc.index_error = task.error_message
         return "FAILED"

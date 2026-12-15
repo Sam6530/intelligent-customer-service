@@ -96,7 +96,7 @@ class StaffTicketScope(Base):
 
 
 class UserSession(Base):
-    """服务端会话与CSRF令牌表（C主责会话生命周期，B统一维护表结构并支持读取验证）。"""
+    """服务端会话与CSRF令牌表（C主责会话生命周期，user_id可为空以支持登录/注册前的匿名CSRF会话）。"""
 
     __tablename__ = "user_sessions"
     __table_args__ = (
@@ -111,10 +111,10 @@ class UserSession(Base):
     )
     session_token_hash: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
     csrf_token: Mapped[str] = mapped_column(String(128), nullable=False)
-    user_id: Mapped[str] = mapped_column(
+    user_id: Mapped[str | None] = mapped_column(
         String(36),
         ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
     )
     expires_at: Mapped[datetime] = mapped_column(TZDateTime(), nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(TZDateTime(), nullable=True)

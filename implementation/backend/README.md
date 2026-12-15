@@ -85,10 +85,13 @@ cd implementation\backend
   2. 确保 Windows 防火墙放行当前局域网配置文件下的 TCP `8000`（或由 A 前端 Vite 开发代理统一转发 `/api` 至后端 `http://127.0.0.1:8000`）；
   3. 若前端与后端跨端口直接访问，将 `http://<局域网IP>:5173` 加入 `.env` 的 `CORS_ORIGINS`。
 
-## 3. 统一接口规范实现参数
+## 3. 统一接口规范与实际请求/响应示例
+
+全部业务端点的完整请求/响应 JSON 示例、字段必填约束、`category` 与 `visibility_scope` 枚举、“先发布后索引”按钮规则、工单状态机、AI 失败与 `request_id` 幂等重放规则，详见 **[API_CONTRACT_AND_EXAMPLES.md](API_CONTRACT_AND_EXAMPLES.md)**（与 `/api/openapi.json` 一致）：
 
 - **ID 规范**：所有 JSON 输入输出均采用带资源前缀的不透明字符串（`usr_`、`knw_`、`kv_`、`chk_`、`tsk_`、`conv_`、`qst_`、`ans_`、`cit_`、`fbk_`、`tkt_`、`trp_`、`tev_`、`req_`），不暴露内部自增整数或登录用户名。
 - **时间规范**：统一返回带 UTC 时区偏移的 ISO 8601 字符串（如 `2026-12-10T07:30:00.123456+00:00`）。
+- **分类规范**：统一 7 类 `category`（`ACADEMIC` / `FINANCIAL_AID` / `DORM_LOGISTICS` / `NETWORK_CARD` / `FINANCE` / `STUDENT_AFFAIRS` / `GENERAL`），知识与工单默认均为 `GENERAL`。
 - **分页上限**：统一使用 `page`（默认 `1`）、`page_size`（默认 `20`，**上限 `50`**），超限返回 `422 INVALID_PAGINATION`。
 - **错误形状**：所有 4xx/5xx（含参数校验 422 与未捕获异常 500）统一返回 `{"error": {"code": "...", "message": "中文说明", "request_id": "..."}}`。
 - **受控上传**：仅允许 `.md`、`.txt`、`.pdf`、`.docx`，默认单文件上限 `10 MB`，执行扩展名 + 文件头签名/编码双重校验，按不透明文件名落盘并通过受控权限接口配合 `X-Content-Type-Options: nosniff` 下载。

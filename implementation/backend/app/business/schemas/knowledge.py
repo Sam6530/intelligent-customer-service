@@ -5,6 +5,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.identity.contracts import CampusCategoryLiteral, DEFAULT_CAMPUS_CATEGORY
+
 VisibilityScopeLiteral = Literal["PUBLIC", "AUTHENTICATED", "STUDENT", "STAFF", "ADMIN"]
 PublishStatusLiteral = Literal["DRAFT", "PUBLISHED", "DISABLED"]
 IndexStatusLiteral = Literal["PENDING", "PROCESSING", "READY", "FAILED"]
@@ -21,7 +23,7 @@ class KnowledgeAttachmentMeta(BaseModel):
 class KnowledgePublicSummary(BaseModel):
     id: str
     title: str
-    category: str
+    category: CampusCategoryLiteral
     summary: str | None
     source_name: str
     source_url: str | None
@@ -42,7 +44,7 @@ class KnowledgePublicDetail(KnowledgePublicSummary):
 class KnowledgeVersionBrief(BaseModel):
     version: int
     title: str
-    category: str
+    category: CampusCategoryLiteral
     visibility_scope: VisibilityScopeLiteral
     has_attachment: bool
     created_by: str | None
@@ -65,7 +67,7 @@ class IndexTaskBrief(BaseModel):
 class KnowledgeAdminSummary(BaseModel):
     id: str
     title: str
-    category: str
+    category: CampusCategoryLiteral
     summary: str | None
     source_name: str
     source_url: str | None
@@ -94,14 +96,14 @@ class KnowledgeAdminDetail(KnowledgeAdminSummary):
 
 class KnowledgeCreateRequest(BaseModel):
     title: str = Field(..., min_length=1, max_length=200)
-    category: str = Field(..., min_length=1, max_length=64)
+    category: CampusCategoryLiteral = Field(default=DEFAULT_CAMPUS_CATEGORY)
     summary: str | None = Field(default=None, max_length=500)
     content: str = Field(..., min_length=1, max_length=200_000)
     source_name: str = Field(..., min_length=1, max_length=200)
     source_url: str | None = Field(default=None, max_length=500)
     visibility_scope: VisibilityScopeLiteral = "PUBLIC"
 
-    @field_validator("title", "category", "content", "source_name")
+    @field_validator("title", "content", "source_name")
     @classmethod
     def _must_not_be_blank(cls, value: str) -> str:
         stripped = value.strip()
@@ -124,14 +126,14 @@ class KnowledgeCreateRequest(BaseModel):
 
 class KnowledgeUpdateRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
-    category: str | None = Field(default=None, min_length=1, max_length=64)
+    category: CampusCategoryLiteral | None = None
     summary: str | None = Field(default=None, max_length=500)
     content: str | None = Field(default=None, min_length=1, max_length=200_000)
     source_name: str | None = Field(default=None, min_length=1, max_length=200)
     source_url: str | None = Field(default=None, max_length=500)
     visibility_scope: VisibilityScopeLiteral | None = None
 
-    @field_validator("title", "category", "content", "source_name")
+    @field_validator("title", "content", "source_name")
     @classmethod
     def _optional_not_blank(cls, value: str | None) -> str | None:
         if value is None:
