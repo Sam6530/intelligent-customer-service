@@ -22,7 +22,7 @@ class TransactionTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             return list(pool.map(run, range(2)))
 
-    def test_only_one_registration_owns_a_login_name(self):
+    def test_only_one_registration_owns_a_username(self):
         def register(_):
             try:
                 self.store.create_user("same.login", "测试", "unused")

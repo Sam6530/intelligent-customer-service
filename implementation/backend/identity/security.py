@@ -24,6 +24,7 @@ class Settings:
         if secure not in {"0", "1"}:
             raise ValueError("IDENTITY_COOKIE_SECURE 只接受 0 或 1")
         return cls(
+            cookie_name=os.getenv("SESSION_COOKIE_NAME", "ics_session"),
             cookie_secure=secure == "1",
             session_ttl_seconds=int(os.getenv("IDENTITY_SESSION_TTL_SECONDS", "28800")),
             anonymous_ttl_seconds=int(os.getenv("IDENTITY_ANONYMOUS_TTL_SECONDS", "600")),
@@ -54,6 +55,12 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, encoded_hash: str | None) -> bool:
+    # Accounts seeded by B before C was installed used ASCII hex as the salt.
+    if encoded_hash and encoded_hash.startswith("scrypt$16384$8$1$"):
+        parts = encoded_hash.split("$")
+        if len(parts) == 6 and len(parts[4]) == 32 and parts[4].isascii() and parts[5].isascii():
+            derived = hashlib.scrypt(password.encode(), salt=parts[4].encode(), n=16384, r=8, p=1, dklen=32)
+            return hmac.compare_digest(derived.hex(), parts[5])
     # Unknown accounts also incur one password derivation.
     salt, expected, valid_format = bytes(16), bytes(32), False
     if encoded_hash:

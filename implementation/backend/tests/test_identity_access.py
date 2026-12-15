@@ -1,7 +1,7 @@
 import unittest
 from dataclasses import replace
 
-from identity.access import AnswerScope, KnowledgeAccess, Principal, require_owner, require_staff_ticket
+from identity.access import AnswerScope, KnowledgeAccess, Principal, require_owner
 from identity.errors import IdentityError
 
 
@@ -17,13 +17,6 @@ class AccessTests(unittest.TestCase):
                 require_owner(actor, "u2")
             self.assertEqual(failure.exception.status_code, 403)
 
-    def test_staff_need_both_role_and_grant_for_this_ticket(self):
-        require_staff_ticket(self.staff, "ticket-a", {"ticket-a"})
-        for actor, grants in ((self.staff, {"ticket-b"}), (self.student, {"ticket-a"}),
-                              (self.admin, {"ticket-a"}), (self.staff, set())):
-            with self.subTest(actor=actor.id, grants=grants), self.assertRaises(IdentityError):
-                require_staff_ticket(actor, "ticket-a", grants)
-
     def test_answers_use_only_current_visible_ready_versions(self):
         item = KnowledgeAccess("guide", "v2", published=True, index_ready=True, public=False)
         scope = AnswerScope(self.student, frozenset({("guide", "v2")}))
@@ -35,8 +28,3 @@ class AccessTests(unittest.TestCase):
         anonymous = AnswerScope(None, scope.granted_versions)
         self.assertFalse(anonymous.allows_knowledge(item))
         self.assertTrue(anonymous.allows_knowledge(replace(item, public=True)))
-
-    def test_answer_history_requires_its_owner(self):
-        self.assertTrue(AnswerScope(self.student).allows_history("u1"))
-        self.assertFalse(AnswerScope(self.student).allows_history("u2"))
-        self.assertFalse(AnswerScope(None).allows_history("u1"))

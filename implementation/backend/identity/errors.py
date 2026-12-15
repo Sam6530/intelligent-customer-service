@@ -5,14 +5,23 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException
+from importlib.util import find_spec
+
+if find_spec("app.core") and find_spec("app.core.errors"):
+    from app.core.errors import AppError
+else:
+    AppError = Exception
 
 
-class IdentityError(Exception):
+class IdentityError(AppError):
     def __init__(self, status_code: int, code: str, message: str):
-        super().__init__(message)
-        self.status_code = status_code
-        self.code = code
-        self.message = message
+        if AppError is Exception:
+            super().__init__(message)
+            self.status_code = status_code
+            self.code = code
+            self.message = message
+        else:
+            super().__init__(status_code=status_code, code=code, message=message)
 
 
 def install_identity_handlers(app: FastAPI):

@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from sqlalchemy import Connection
 
 from .access import Principal
 from .errors import IdentityError
@@ -13,7 +14,7 @@ from .security import Settings, digest_token, hash_password, new_token, verify_p
 from .store import DuplicateLogin, ForbiddenRoleChange, IdentityStore, LastAdmin, SessionRecord
 
 
-LoginName = Annotated[
+Username = Annotated[
     str, StringConstraints(min_length=3, max_length=64, pattern=r"^[a-z0-9][a-z0-9._-]*$")
 ]
 DisplayName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
@@ -25,13 +26,13 @@ class InputModel(BaseModel):
 
 
 class Registration(InputModel):
-    login_name: LoginName
+    username: Username
     display_name: DisplayName
     password: str = Field(min_length=8, max_length=128, repr=False, json_schema_extra={"writeOnly": True})
 
 
 class Login(InputModel):
-    login_name: LoginName
+    username: Username
     password: str = Field(min_length=1, max_length=128, repr=False, json_schema_extra={"writeOnly": True})
 
 
@@ -44,6 +45,10 @@ class RoleChange(InputModel):
         if len(value) != len(set(value)):
             raise ValueError("角色不能重复")
         return value
+
+
+class SuccessView(BaseModel):
+    ok: Literal[True]
 
 
 class UserView(BaseModel):
@@ -83,11 +88,26 @@ class IdentityDependencies:
         session = self.session(request)
         if session is None or session.user_id is None:
             return None
-        return Principal(id=session.user_id, display_name=session.display_name, roles=frozenset(session.roles))
+        return Principal(session.user_id, session.display_name, frozenset(session.roles), session.categories)
+
+    def recheck_before_save(self, request: Request, original: Principal, conn: Connection) -> Principal:
+        """Call inside B's short write transaction, before checking current citations."""
+        cookie = request.cookies.get(self.settings.cookie_name)
+        current = None
+        if cookie and cookie.isascii():
+            current = self.store.read_session(conn, digest_token(cookie), int(time()), lock=True)
+        if current is None or current.user_id != original.id:
+            raise IdentityError(401, "SESSION_INVALID", "会话已失效，请重新登录。")
+        if (not current.active or not original.roles.issubset(current.roles)
+                or not original.ticket_categories.issubset(current.categories)):
+            raise IdentityError(403, "PERMISSION_REVOKED", "账号或权限已变更，请重新确认权限。")
+        return Principal(current.user_id, current.display_name, frozenset(current.roles), current.categories)
 
     def require_user(self, request: Request) -> Principal:
         user = self.optional_user(request)
         if user is None:
+            if request.cookies.get(self.settings.cookie_name) and self.session(request) is None:
+                raise IdentityError(401, "SESSION_INVALID", "会话已失效，请重新登录。")
             raise IdentityError(401, "AUTH_REQUIRED", "请先登录或重新登录。")
         return user
 
@@ -97,11 +117,7 @@ class IdentityDependencies:
             raise IdentityError(403, "FORBIDDEN", "此操作需要管理员权限。")
         return user
 
-    def verify_csrf(
-        self,
-        request: Request,
-        csrf_token: Annotated[str | None, Header(alias="X-CSRF-Token")] = None,
-    ) -> None:
+    def verify_csrf(self, request: Request, csrf_token: str | None) -> None:
         session = self.session(request)
         if (
             session is None or not csrf_token or not csrf_token.isascii()
@@ -111,10 +127,14 @@ class IdentityDependencies:
 
 
 def create_identity_router(
-    store: IdentityStore, settings: Settings, *, dependencies: IdentityDependencies | None = None
+    store: IdentityStore, settings: Settings, *, dependencies: IdentityDependencies | None = None,
+    csrf_header: str = "X-CSRF-Token",
 ) -> APIRouter:
     auth = dependencies or IdentityDependencies(store, settings)
     router = APIRouter(prefix="/api", tags=["身份与治理"])
+
+    def check_csrf(request: Request, token: str | None = Header(None, alias=csrf_header)):
+        auth.verify_csrf(request, token)
 
     def set_cookie(response: Response, token: str, ttl: int) -> None:
         response.set_cookie(
@@ -135,19 +155,19 @@ def create_identity_router(
         return {"csrf_token": csrf_token}
 
     @router.post(
-        "/auth/register", status_code=201, response_model=UserView,
-        dependencies=[Depends(auth.verify_csrf)],
+        "/auth/register", status_code=201, response_model=SuccessView,
+        dependencies=[Depends(check_csrf)],
     )
     def register(payload: Registration):
         try:
-            user_id = store.create_user(payload.login_name, payload.display_name, hash_password(payload.password))
+            store.create_user(payload.username, payload.display_name, hash_password(payload.password))
         except DuplicateLogin:
             raise IdentityError(409, "LOGIN_NAME_TAKEN", "该登录名已被使用。") from None
-        return {"id": user_id, "display_name": payload.display_name, "roles": ["student"]}
+        return {"ok": True}
 
-    @router.post("/auth/login", response_model=UserView, dependencies=[Depends(auth.verify_csrf)])
+    @router.post("/auth/login", response_model=UserView, dependencies=[Depends(check_csrf)])
     def login(payload: Login, request: Request, response: Response):
-        credentials = store.credentials(payload.login_name)
+        credentials = store.credentials(payload.username)
         verified = verify_password(payload.password, credentials[1] if credentials else None)
         if not credentials or not verified:
             raise IdentityError(401, "INVALID_CREDENTIALS", "登录名或密码错误。")
@@ -160,7 +180,7 @@ def create_identity_router(
             raise IdentityError(403, "CSRF_INVALID", "校验会话已失效，请重新获取校验令牌。")
         session = store.get_session(session_hash, now)
         if session is None:
-            raise IdentityError(401, "AUTH_REQUIRED", "会话已失效，请重新登录。")
+            raise IdentityError(401, "SESSION_INVALID", "会话已失效，请重新登录。")
         response.headers["Cache-Control"] = "no-store"
         set_cookie(response, token, ttl)
         return {"id": session.user_id, "display_name": session.display_name, "roles": sorted(session.roles)}
@@ -171,22 +191,21 @@ def create_identity_router(
         return {"id": user.id, "display_name": user.display_name, "roles": sorted(user.roles)}
 
     @router.post(
-        "/auth/logout", status_code=status.HTTP_204_NO_CONTENT,
-        dependencies=[Depends(auth.require_user), Depends(auth.verify_csrf)],
+        "/auth/logout", response_model=SuccessView,
+        dependencies=[Depends(auth.require_user), Depends(check_csrf)],
     )
-    def logout(request: Request) -> Response:
+    def logout(request: Request, response: Response):
         store.delete_session(digest_token(request.cookies[settings.cookie_name]))
-        response = Response(status_code=status.HTTP_204_NO_CONTENT)
         response.delete_cookie(
             settings.cookie_name, path="/api", httponly=True,
             secure=settings.cookie_secure, samesite="lax",
         )
-        return response
+        return {"ok": True}
 
     @router.get("/admin/users", response_model=UserPage, dependencies=[Depends(auth.require_admin)])
     def users(
         response: Response, page: int = Query(1, ge=1, le=2_147_483_647),
-        page_size: int = Query(20, ge=1, le=100),
+        page_size: int = Query(20, ge=1, le=50),
     ):
         response.headers["Cache-Control"] = "no-store"
         items, total = store.list_users(page, page_size)
@@ -195,7 +214,7 @@ def create_identity_router(
     @router.put("/admin/users/{id}/roles", status_code=status.HTTP_204_NO_CONTENT)
     def change_roles(
         id: str, payload: RoleChange, admin: Principal = Depends(auth.require_admin),
-        _csrf: None = Depends(auth.verify_csrf),
+        _csrf: None = Depends(check_csrf),
     ) -> Response:
         try:
             found = store.replace_roles(admin.id, id, payload.roles)

@@ -37,19 +37,17 @@ class IdentityHttpTests(unittest.TestCase):
         response = client.post(
             "/api/auth/register",
             headers=self.csrf(client),
-            json={"login_name": name, "display_name": "测试学生", "password": self.password},
+            json={"username": name, "display_name": "测试学生", "password": self.password},
         )
         self.assertEqual(response.status_code, 201, response.text)
-        self.assertEqual(response.json()["roles"], ["student"])
-        self.assertIsInstance(response.json()["id"], str)
-        self.assert_public_identity(response.json())
-        return response.json()["id"]
+        self.assertEqual(response.json(), {"ok": True})
+        return self.store.credentials(name)[0]
 
     def login(self, client, name):
         response = client.post(
             "/api/auth/login",
             headers=self.csrf(client),
-            json={"login_name": name, "password": self.password},
+            json={"username": name, "password": self.password},
         )
         self.assertEqual(response.status_code, 200, response.text)
         self.assert_public_identity(response.json())
@@ -80,10 +78,12 @@ class IdentityHttpTests(unittest.TestCase):
         response = self.client.post(
             "/api/auth/register",
             headers=self.csrf(self.client),
-            json={"login_name": "student.one", "display_name": "另一用户", "password": self.password},
+            json={"username": "student.one", "display_name": "另一用户", "password": self.password},
         )
         self.assert_error(response, 409, "LOGIN_NAME_TAKEN")
-        self.assertEqual(self.login(self.client, "student.one")["id"], user_id)
+        self.assertEqual(self.login(self.client, "student.one"), {
+            "id": user_id, "display_name": "测试学生", "roles": ["student"],
+        })
         self.assertEqual(self.client.get("/api/auth/me").json()["display_name"], "测试学生")
 
     def test_routing_and_database_errors_share_error_contract(self):
@@ -101,7 +101,7 @@ class IdentityHttpTests(unittest.TestCase):
             "/api/auth/register",
             headers=self.csrf(self.client),
             json={
-                "login_name": "student.two",
+                "username": "student.two",
                 "display_name": "测试学生",
                 "password": self.password,
                 "roles": ["admin"],
@@ -113,11 +113,11 @@ class IdentityHttpTests(unittest.TestCase):
     def test_wrong_password_and_unknown_login_have_the_same_public_failure(self):
         self.register(self.client, "student.three")
         failures = []
-        for login_name in ("student.three", "missing.user"):
+        for username in ("student.three", "missing.user"):
             response = self.client.post(
                 "/api/auth/login",
                 headers=self.csrf(self.client),
-                json={"login_name": login_name, "password": self.password + "x"},
+                json={"username": username, "password": self.password + "x"},
             )
             self.assert_error(response, 401, "INVALID_CREDENTIALS")
             failures.append(response.json()["error"]["message"])
@@ -139,7 +139,7 @@ class IdentityHttpTests(unittest.TestCase):
                 response = self.client.post(
                     "/api/auth/register",
                     headers=headers,
-                    json={"login_name": "student.four", "display_name": "测试学生", "password": self.password},
+                    json={"username": "student.four", "display_name": "测试学生", "password": self.password},
                 )
                 self.assert_error(response, 403, "CSRF_INVALID")
         self.assertIsNone(self.store.credentials("student.four"))
@@ -160,7 +160,9 @@ class IdentityHttpTests(unittest.TestCase):
         self.assert_error(self.client.post("/api/auth/logout", headers=old_headers), 403, "CSRF_INVALID")
         self.assertEqual(self.client.get("/api/auth/me").json()["id"], user_id)
         logged_out = self.client.post("/api/auth/logout", headers=signed_in_headers)
-        self.assertEqual(logged_out.status_code, 204, logged_out.text)
+        self.assertEqual(logged_out.status_code, 200, logged_out.text)
+        self.assertEqual(logged_out.json(), {"ok": True})
+        self.assertNotIn(cookie_name, self.client.cookies)
         self.assert_error(self.client.get("/api/auth/me"), 401)
         replay_after_logout = self.new_browser()
         replay_after_logout.cookies.set(cookie_name, signed_in_cookie)
@@ -172,7 +174,7 @@ class IdentityHttpTests(unittest.TestCase):
         self.store.create_session(digest_token(expired_token), new_token(), user_id, int(time.time()) - 1)
         expired_browser = self.new_browser()
         expired_browser.cookies.set(self.settings.cookie_name, expired_token)
-        self.assert_error(expired_browser.get("/api/auth/me"), 401, "AUTH_REQUIRED")
+        self.assert_error(expired_browser.get("/api/auth/me"), 401, "SESSION_INVALID")
 
     def test_role_changes_reach_existing_sessions_and_gate_admin_writes(self):
         student_id = self.register(self.client, "student.seven")
@@ -207,6 +209,8 @@ class IdentityHttpTests(unittest.TestCase):
             "sole.admin", "测试管理员", hash_password(self.password), roles=("admin",)
         )
         self.login(self.client, "sole.admin")
+        self.assertEqual(self.client.get("/api/admin/users?page_size=50").status_code, 200)
+        self.assert_error(self.client.get("/api/admin/users?page_size=51"), 422)
         url = f"/api/admin/users/{admin_id}/roles"
         headers = self.csrf(self.client)
         self.assert_error(self.client.put(url, headers=headers, json={"roles": ["staff"]}), 409, "LAST_ADMIN")

@@ -15,14 +15,19 @@ from .store import IdentityStore
 def configured_engine() -> Engine:
     url = os.environ.get("IDENTITY_DATABASE_URL")
     if not url:
-        raise ValueError("请通过 IDENTITY_DATABASE_URL 配置身份数据库")
+        from app.core.database import get_engine
+
+        return get_engine()
     return create_engine(url, pool_pre_ping=True, hide_parameters=True)
 
 
 def mount_identity(app: FastAPI, engine: Engine, settings: Settings) -> IdentityDependencies:
     store = IdentityStore(engine)
     dependencies = IdentityDependencies(store, settings)
-    app.include_router(create_identity_router(store, settings, dependencies=dependencies))
+    app.include_router(create_identity_router(
+        store, settings, dependencies=dependencies,
+        csrf_header=os.getenv("CSRF_HEADER_NAME", "X-CSRF-Token"),
+    ))
     app.state.identity = dependencies
     return dependencies
 
