@@ -1,0 +1,1 @@
+<template><el-result icon="info" title="页面不存在" sub-title="请通过导航进入需要的服务。"><template #extra><RouterLink to="/chat"><el-button type="primary">返回问答</el-button></RouterLink></template></el-result></template>
