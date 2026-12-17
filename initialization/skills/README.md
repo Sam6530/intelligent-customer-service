@@ -1,16 +1,10 @@
-# ABCD 开发初始化
+# V0 角色入口
 
-项目名称为“智能客服或校园事务问答系统”。先完成可运行项目，不以需求分析文档为开工前提，不设置阶段版本关卡。
+- [A 前端](customer-service-a-frontend/SKILL.md)负责登录、提问、显示引用和刷新恢复。
+- [B 业务与数据库](customer-service-b-backend/SKILL.md)负责共享入口、数据库和问答读写。
+- [C 身份](customer-service-c-identity/SKILL.md)负责会话、登录退出和请求校验。
+- [D 问答与联调](customer-service-d-ai/SKILL.md)负责离线规则问答、来源校验和联合测试。
 
-先读[开发共同约定](../docs/开发共同约定.md)和[接口协调与契约](../docs/接口协调与契约.md)，再读取自己的Skill：
+## 给开发助手的启动指令
 
-| 成员 | Skill | 主责 |
-|---|---|---|
-| A | [前端与页面集成](customer-service-a-frontend/SKILL.md) | 用户与管理页面、接口接入、页面自测 |
-| B | [数据库与业务后端](customer-service-b-backend/SKILL.md) | 数据模型、迁移、知识业务、问答记录、反馈与工单 |
-| C | [身份与治理](customer-service-c-identity/SKILL.md) | 注册登录、会话、角色与对象授权 |
-| D | [AI模块与测试组织](customer-service-d-ai/SKILL.md) | 完整AI模块、系统测试组织及缺陷复验 |
-
-有无法确定的接口或业务规则，可以找相关成员协商，输出具体问句，同时继续不依赖答复的工作。接口变动同步文档、调用方、实现与测试。
-
-各成员负责本模块自测修复，D组织回归；D的AI实现由B审查，A、C参与效果复核。
+我是成员 A（按本人角色替换）。请先读我的 SKILL.md 和其中引用的两份约定，列出要修改的文件、依赖的接口和需要我亲自检查的操作，再实现 V0 任务。接口不明确时输出可转发的协商问句。完成后给出实际改动、执行命令和测试结果，由我复核。
