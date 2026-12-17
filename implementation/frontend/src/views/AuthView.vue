@@ -14,6 +14,9 @@ const { busy, error, run } = useTask()
 function submit() { run(async () => {
   if (!form.username.trim() || !form.password || (mode.value === 'register' && !form.display_name.trim())) throw new Error('请填写完整信息。')
   if (mode.value === 'register') {
+    if(!/^[a-z0-9][a-z0-9._-]{2,63}$/.test(form.username.trim())) throw new Error('账号需为 3 至 64 位，以小写字母或数字开头，可含点、下划线和短横线。')
+    if(form.password.length < 8 || form.password.length > 128) throw new Error('密码长度需为 8 至 128 位。')
+    if(form.display_name.trim().length > 64) throw new Error('显示名称最多 64 字。')
     await api.register(form.username.trim(), form.password, form.display_name.trim())
     mode.value = 'login'; form.password = ''; ElMessage.success('注册成功，请登录。'); return
   }

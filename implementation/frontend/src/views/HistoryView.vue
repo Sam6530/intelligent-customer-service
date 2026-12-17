@@ -5,7 +5,7 @@ import { api, timeText } from '../api'
 import type { Conversation } from '../api/schema'
 import { useTask, useAccountCleanup, privateGuard } from '../composables'
 const { busy, error, run } = useTask(), router = useRouter()
-const items = ref<Conversation[]>([]), total = ref(0), page = ref(1)
+const items = ref<Omit<Conversation,'turns'>[]>([]), total = ref(0), page = ref(1)
 async function load() { const valid = privateGuard(), data = await api.conversations(page.value); if (valid()) { items.value = data.items; total.value = data.total } }
 onMounted(() => run(load)); useAccountCleanup(() => { items.value = []; total.value = 0 })
 </script>

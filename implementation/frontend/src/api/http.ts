@@ -20,6 +20,7 @@ async function transport(path: string, init: RequestInit): Promise<Response> {
   return fetch(`/api${path}`, { ...init, credentials: 'same-origin' })
 }
 export async function readResponse(response: Response): Promise<unknown> {
+  if (response.status === 204) return undefined
   let data: any
   try { data = await response.json() }
   catch { throw new ApiError(response.status, 'INVALID_JSON', '服务响应格式不正确，请稍后重试。') }
@@ -61,6 +62,8 @@ export async function request(path: string, init: RequestInit = {}): Promise<unk
     // 旧账号的迟到错误同样不能使新账号退出。
     if (epoch !== generation) throw new ApiError(0, 'SESSION_CHANGED', '登录状态已变化，请重试。')
     if (error instanceof ApiError) {
+      if (error.code === 'CSRF_INVALID') csrf = undefined
+      if (error.status === 401 && path === '/auth/login' && error.code !== 'SESSION_INVALID') throw new ApiError(401, 'INVALID_CREDENTIALS', '账号或密码不正确')
       if (error.status === 401) window.dispatchEvent(new Event('session-expired'))
       throw error
     }
@@ -77,6 +80,8 @@ export const json = (method: string, data?: unknown): RequestInit => ({ method, 
 export const newRequestId = () => globalThis.crypto?.randomUUID?.() || `web-${Date.now()}-${Math.random().toString(36).slice(2)}`
 export function errorText(error: unknown) {
   if (error instanceof ApiError) {
+    if (error.code === 'INVALID_CREDENTIALS') return '账号或密码不正确'
+    if ([429,503,504].includes(error.status)) return ({429:'请求频繁',503:'服务暂不可用',504:'等待超时'} as Record<number,string>)[error.status] + '，请稍后重试。'
     if (error.status === 401) return '登录已失效，请重新登录。尚未提交的内容已保留。'
     if (error.status === 403) return '没有此操作权限，或安全校验已失效。请刷新身份后重试。'
     return `${error.message}${error.requestId ? `（请求：${error.requestId}）` : ''}`

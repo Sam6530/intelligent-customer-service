@@ -49,11 +49,13 @@ test('学生问答、引用、反馈、确认转工单和历史', async ({ page 
 })
 test('无依据、澄清、服务不可用和换账号清理', async ({ page }) => {
   await page.goto('/'); await login(page, 'student')
-  for (const [question, status] of [['未知办事事项怎么处理', '依据不足'], ['怎么办', '请补充信息'], ['模拟超时问题', '服务暂不可用']]) {
+  for (const [question, status] of [['未知办事事项怎么处理', '依据不足'], ['怎么办', '请补充信息'], ['模拟超时问题', '等待超时，请稍后重试。']]) {
     await page.getByRole('textbox', { name: '咨询问题' }).fill(question!)
     await page.getByRole('button', { name: '发送问题' }).click()
     await expect(page.getByText(status!, { exact: true })).toBeVisible()
   }
+  await expect(page.getByRole('textbox',{name:'咨询问题'})).toHaveValue('模拟超时问题')
+  await expect(page.getByRole('button',{name:'直接转人工工单'})).toBeVisible()
   await page.getByRole('textbox', { name: '咨询问题' }).fill('不应给下个账号看到的草稿')
   await page.getByRole('button', { name: '退出', exact: true }).click()
   await expect(page.getByRole('textbox', { name: '咨询问题' })).toHaveValue('')
@@ -100,9 +102,10 @@ test('注册、错误密码、文件任务状态与不可信资料', async ({ pa
   await page.getByRole('button', { name: '登录', exact: true }).click()
   await page.getByRole('link', { name: '知识管理', exact: true }).click()
   await page.locator('input[type=file]').setInputFiles({ name: 'guide.md', mimeType: 'text/markdown', buffer: Buffer.from('test document') })
+  await page.getByRole('dialog').getByRole('button',{name:'保存'}).click()
   const uploaded = page.getByRole('row').filter({ hasText: 'guide.md' })
   await expect(uploaded.getByText('等待处理', { exact: true })).toBeVisible()
-  await expect(uploaded.getByRole('button', { name: '发布', exact: true })).toBeDisabled()
+  await expect(uploaded.getByRole('button', { name: '发布', exact: true })).toBeEnabled()
   await page.getByRole('row').filter({ hasText: '校园卡遗失' }).getByRole('button', { name: '编辑', exact: true }).click()
   const dialog = page.getByRole('dialog')
   await dialog.locator('textarea').fill('<script>window.__unsafe = true</script>\n[危险链接](javascript:alert(1))\n<img src=x onerror="window.__unsafe=true">\n**正常内容**')

@@ -54,4 +54,4 @@ pnpm run test:e2e
 
 浏览器测试默认使用已安装的 Chrome；如需 Edge，在 CMD 先执行 `set PLAYWRIGHT_CHANNEL=msedge`。浏览器测试使用演示替身，不能证明真实后端联调、MySQL 数据隔离或模型效果。
 
-未确定的接口字段与问题见 `documents/A接口对接清单.md`。实际自测证据见仓库 `documents/testing/A前端自测.md`。
+接口字段与联调说明见 `documents/A接口对接清单.md`。实际自测证据见仓库 `documents/testing/A前端自测.md`。
