@@ -32,17 +32,39 @@ class RequestAccess:
 class DatabaseIndex:
     def search(self, question, access, _gateway):
         terms = tokens(question)
+        from .vector_index import ROOT, active_index
+
+        hits = {}
+        if (ROOT / "index.json").exists():
+            hits = {doc["chunk_id"]: (score, doc)
+                    for score, doc in active_index().candidates(question)}
+            allowed = gateway.list_retrievable_chunks(access.auth, vector_candidates=list(hits))
+        else:
+            allowed = gateway.list_retrievable_chunks(access.auth)
         matches = []
-        for row in gateway.list_retrievable_chunks(access.auth):
-            score = len(terms & tokens(row.title + " " + row.content))
-            if score:
-                matches.append((score, row))
+        for row in allowed:
+            if row.chunk_id in hits:
+                score, doc = hits[row.chunk_id]
+                if row.knowledge_id != doc["id"] or row.version != 1 or row.content != doc["text"]:
+                    continue
+            else:
+                overlap = terms & tokens(row.title + " " + row.content)
+                if not overlap:
+                    continue
+                score = len(overlap) / max(1, len(terms))
+            matches.append((score, row))
         matches.sort(key=lambda pair: (-pair[0], pair[1].chunk_id))
-        return [
-            Chunk(r.knowledge_id, str(r.version), r.chunk_id, r.title,
-                  r.formatted_source, r.content, r.visibility_scope)
-            for _, r in matches[:5]
-        ]
+        selected = []
+        per_source = {}
+        for _, r in matches:
+            if per_source.get(r.knowledge_id, 0) >= 2:
+                continue
+            per_source[r.knowledge_id] = per_source.get(r.knowledge_id, 0) + 1
+            selected.append(Chunk(r.knowledge_id, str(r.version), r.chunk_id, r.title,
+                                  r.formatted_source, r.content, r.visibility_scope))
+            if len(selected) == 5:
+                break
+        return selected
 
     def valid(self, access, knowledge_id, version):
         key = (knowledge_id, int(version))

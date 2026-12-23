@@ -1,0 +1,79 @@
+name: campus-service
+x-backend: &backend
+  image: campus-service-backend:local
+  build:
+    context: ./implementation/backend
+    args:
+      BASE_REGISTRY: ${CAMPUS_BASE_REGISTRY:-docker.io/library}
+  environment:
+    DATABASE_URL: mysql+pymysql://campus:${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}@mysql:3306/campus?charset=utf8mb4
+    UPLOAD_DIR: /srv/uploads
+    NBU_INDEX_DIR: /srv/knowledge
+    AI_PROVIDER: real
+    DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+    IDENTITY_COOKIE_SECURE: ${IDENTITY_COOKIE_SECURE:-0}
+  volumes:
+    - uploads:/srv/uploads
+    - type: bind
+      source: ${CAMPUS_KB_DIR:-./.local-run/nbu-faiss}
+      target: /srv/knowledge
+      read_only: true
+      bind:
+        create_host_path: false
+
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: campus
+      MYSQL_USER: campus
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysql --protocol=tcp -h 127.0.0.1 -u\"$$MYSQL_USER\" -p\"$$MYSQL_PASSWORD\" \"$$MYSQL_DATABASE\" -e 'SELECT 1'"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+  init:
+    <<: *backend
+    entrypoint: ["/bin/sh", "-ec"]
+    command: ["alembic upgrade head && python -m app.scripts.nbu_kb install"]
+    depends_on:
+      mysql:
+        condition: service_healthy
+  api:
+    <<: *backend
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json, urllib.request; assert json.load(urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3))['database_ready']"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+  worker:
+    <<: *backend
+    command: ["python", "-m", "app.ai.worker"]
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+  web:
+    build:
+      context: ./implementation/frontend
+      args:
+        BASE_REGISTRY: ${CAMPUS_BASE_REGISTRY:-docker.io/library}
+    ports:
+      - "${CAMPUS_BIND:-127.0.0.1}:${CAMPUS_PORT:-8088}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+volumes:
+  mysql_data:
+  uploads:

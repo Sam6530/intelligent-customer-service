@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 
 from sqlalchemy import and_, delete, or_, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from app.ai.contracts import (
     AuthorizedKnowledgeSnapshot,
@@ -59,6 +59,7 @@ def list_retrievable_chunks(
     auth_context: AuthContext,
     *,
     category: str | None = None,
+    vector_candidates: list[str] | None = None,
     db: Session | None = None,
 ) -> list[RetrievableChunkRecord]:
     """D -> B：检索前严格按已发布、当前版本索引就绪、当前用户可见范围过滤有效知识切片。"""
@@ -73,11 +74,18 @@ def list_retrievable_chunks(
             KnowledgeChunk.version == KnowledgeDocument.current_version,
             KnowledgeChunk.is_active.is_(True),
         ]
+        if vector_candidates is not None:
+            # Published edits and manually maintained articles remain searchable.
+            conditions.append(or_(KnowledgeChunk.id.in_(vector_candidates),
+                                  ~KnowledgeChunk.id.startswith("NBU-")))
         if category:
             conditions.append(KnowledgeDocument.category == category)
 
         stmt = (
             select(KnowledgeChunk, KnowledgeDocument)
+            .options(load_only(KnowledgeDocument.title, KnowledgeDocument.category,
+                               KnowledgeDocument.source_name, KnowledgeDocument.source_url,
+                               KnowledgeDocument.visibility_scope))
             .join(KnowledgeDocument, KnowledgeChunk.knowledge_id == KnowledgeDocument.id)
             .where(*conditions)
             .order_by(KnowledgeDocument.updated_at.desc(), KnowledgeChunk.chunk_index.asc())
