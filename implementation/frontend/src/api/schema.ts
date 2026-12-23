@@ -2,7 +2,7 @@ import { z } from 'zod'
 
 export const roleSchema = z.enum(['student', 'staff', 'admin'])
 export type Role = z.infer<typeof roleSchema>
-export const userSchema = z.object({ id: z.string(), display_name: z.string(), roles: z.array(roleSchema) })
+export const userSchema = z.object({ id: z.string(), display_name: z.string(), roles: z.array(roleSchema), handling:z.array(z.string()).optional(), dispatch:z.array(z.string()).optional() })
 export type User = z.infer<typeof userSchema>
 export const categories = { ACADEMIC:'教务学籍', FINANCIAL_AID:'奖助勤贷', DORM_LOGISTICS:'宿管后勤', NETWORK_CARD:'校园卡与网络', FINANCE:'财务缴费', STUDENT_AFFAIRS:'学工与综合事务', GENERAL:'其他事务' }
 const category = z.enum(Object.keys(categories) as [keyof typeof categories, ...(keyof typeof categories)[]])
@@ -27,8 +27,13 @@ export type Conversation = z.infer<typeof conversationSchema>
 export type Answer = z.infer<typeof turn>
 export const draftSchema = z.object({suggested_title:str,suggested_question:str,suggested_category:category,
   context_preview:z.array(z.object({question:str,answer:str.nullish()}))})
-export const ticketRow = z.object({id:str,title:str,confirmed_question:str,category,status:z.enum(['OPEN','ASSIGNED','REPLIED','CLOSED']),assignee_id:str.nullable(),created_at:str})
-export const ticketSchema = ticketRow.extend({description:str.nullable(),replies:z.array(z.object({id:str,content:str,author_display_name:str,created_at:str}))})
+export const ticketRow = z.object({id:str,title:str,confirmed_question:str,category,status:z.enum(['OPEN','ASSIGNED','REPLIED','CLOSED']),assignee_id:str.nullable(),assignee_display_name:str.nullable().optional(),uncovered:z.boolean().optional(),created_at:str})
+export const ticketSchema = ticketRow.extend({
+  resolution_note:str.nullable().optional(),
+  context_snapshot:z.array(z.object({question:str,answer:str.nullable().optional()})).optional(),
+  events:z.array(z.object({id:str,event_type:str,actor_display_name:str,created_at:str,
+    previous_handler:str.nullable().optional(),next_handler:str.nullable().optional(),to_status:str})).optional(),
+  description:str.nullable(),replies:z.array(z.object({id:str,content:str,author_display_name:str,created_at:str}))})
 export type Ticket = z.infer<typeof ticketSchema>
 export const pageSchema = <T extends z.ZodType>(item: T) => z.object({ items: z.array(item), total: z.number().int().nonnegative(), page: z.number().int().positive(), page_size: z.number().int().positive() })
 export const okSchema = z.object({ ok: z.literal(true) })

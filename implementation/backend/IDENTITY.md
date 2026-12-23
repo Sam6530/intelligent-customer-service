@@ -65,3 +65,19 @@ python -m uvicorn identity.app:create_app --factory --host 127.0.0.1 --port 8000
 完整联调使用专用空测试库，按上方执行迁移后运行 `python -m pytest -q tests`。B 的测试夹具会清空 DATABASE_URL 指向的业务表，务必与开发库隔离。AI 采用契约替身。A 页面与 D 真实模型需另行验证。
 
 2026-12-15，C 独立 SQLite 测试通过 26 项。共享环境以 main 的 `145bce5` 和 C 侧文件在临时目录组装，MySQL 8.0.21 迁移至 `20261214_0002` 后通过身份表结构检查。完整回归 38 项通过，其中 3 项 B、C 联调覆盖合成账号、创建会话、跨用户拒绝、注销重放及角色变更。更换 Cookie 和 CSRF 头名称后单独复跑这 3 项，全部通过。
+
+## 角色与分类授权
+
+管理员通过 GET /api/admin/users 读取每名用户的 roles、handling、dispatch。PUT /api/admin/users/{id}/roles 一次保存角色和范围。丙的请求如下。
+
+```json
+{"roles":["staff"],"handling":["ACADEMIC","DORM_LOGISTICS"],"dispatch":["ACADEMIC"]}
+```
+
+两组范围同时省略时保留原授权。传两个空数组清空全部分类。只传一组、未知编码、重复分类或越出处理范围的分派权返回 422。撤销 staff 同时清空两组授权，重新授予时不恢复。不能移除最后一位管理员。
+
+执行 alembic upgrade head 后，staff_ticket_scopes 保留原处理权，ticket_dispatch_scopes 另存分派权。原工作人员默认无分派权。每组可单独用 ["*"] 表示全部分类，处理全类的工作人员也须另获教务分派权才能分派教务。管理员的全局权限独立于工作人员配置。
+
+GET /api/auth/me 提供身份，GET /api/tickets/alerts 提供当前有效范围。按最新权限检查每次请求。历史署名不会授予访问权，撤权时保留原回复。管理员能查工单归档及随单快照，私人会话仍按所有者授权。
+
+统一入口见[工单接口约定](../../initialization/docs/接口协调与契约.md#工单授权与提醒)。

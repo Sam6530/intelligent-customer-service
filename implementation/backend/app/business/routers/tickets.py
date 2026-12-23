@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Literal
+from pydantic import BaseModel
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
@@ -61,6 +63,29 @@ def create_ticket(
     if is_replay:
         response.status_code = status.HTTP_200_OK
     return detail
+
+
+class Receipt(BaseModel):
+    workspace: Literal["mine", "staff"]
+    event_id: str
+
+
+@router.get("/alerts")
+def alerts(auth: AuthContext = Depends(get_current_auth), db: Session = Depends(get_db)):
+    admin = "admin" in auth.roles
+    staff = admin or "staff" in auth.roles
+    return {
+        "handling": ["*"] if admin else sorted(auth.staff_ticket_scopes) if staff else [],
+        "dispatch": ["*"] if admin else sorted(ticket_service.dispatch_codes(db, auth)) if staff else [],
+        "mine": ticket_service.alerts(db, auth, "mine"),
+        "staff": ticket_service.alerts(db, auth, "staff") if staff else {},
+    }
+
+
+@router.post("/{ticket_id}/read")
+def mark_read(ticket_id: str, body: Receipt, auth: AuthContext = Depends(get_current_auth),
+              db: Session = Depends(get_db)):
+    return ticket_service.acknowledge(db, auth, ticket_id, body.workspace, body.event_id)
 
 
 @router.get(

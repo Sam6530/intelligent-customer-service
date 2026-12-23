@@ -28,4 +28,4 @@ export async function refreshSession() {
   }
 }
 window.addEventListener('session-expired', () => setUser(null, true))
-export const hasRole = (role: string) => session.user?.roles.some(r => r === role) || false
+export const hasRole = (role: string) => session.user?.roles.some(r => r === role || (role === "staff" && r === "admin")) || false

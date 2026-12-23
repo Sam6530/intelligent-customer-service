@@ -826,7 +826,7 @@ def test_ticket_escalation_idempotency_staff_scopes_and_state_machine(
         roles=[ROLE_STAFF],
         staff_scopes=["ACADEMIC"],
     )
-    acad_staff2_client, _, acad_staff2_csrf = create_seeded_session_client(
+    acad_staff2_client, second_id, acad_staff2_csrf = create_seeded_session_client(
         app_instance,
         username="staff_acad_2",
         display_name="教务赵老师",
@@ -981,7 +981,7 @@ def test_ticket_escalation_idempotency_staff_scopes_and_state_machine(
             json={"assignee_id": alice_id},
             headers={"X-CSRF-Token": acad_staff_csrf},
         ).status_code
-        == 422
+        == 403
     )
     assert (
         acad_staff_client.post(
@@ -1022,6 +1022,21 @@ def test_ticket_escalation_idempotency_staff_scopes_and_state_machine(
         == 403
     )
 
+    supervisor, _, token = create_seeded_session_client(
+        app_instance, username="dispatcher", display_name="分派管理员", roles=["admin"])
+    supervisor.headers.update({"X-CSRF-Token": token})
+    url = f"/api/staff/tickets/{ticket_id}"
+    snapshot = tkt_create.json()["context_snapshot"]
+    for client, csrf, target in [(acad_staff_client, acad_staff_csrf, second_id),
+                                 (acad_staff2_client, acad_staff2_csrf, acad_staff_id)]:
+        assert client.post(url+"/reply", json={"content":"材料已核对"},
+                           headers={"X-CSRF-Token":csrf}).status_code == 200
+        transfer = supervisor.post(url+"/assign", json={"assignee_id":target})
+        assert transfer.status_code == 200
+        assert transfer.json()["context_snapshot"] == snapshot
+        assert client.get(url).status_code == 403
+    assert len(acad_staff_client.get(url).json()["replies"]) == 2
+
     # 教务王老师正式回复 (ASSIGNED -> REPLIED)
     reply_res = acad_staff_client.post(
         f"/api/staff/tickets/{ticket_id}/reply",
@@ -1032,7 +1047,7 @@ def test_ticket_escalation_idempotency_staff_scopes_and_state_machine(
     )
     assert reply_res.status_code == 200
     assert reply_res.json()["status"] == "REPLIED"
-    assert len(reply_res.json()["replies"]) == 1
+    assert len(reply_res.json()["replies"]) == 3
 
     # 教务王老师关闭工单 (REPLIED -> CLOSED)
     close_res = acad_staff_client.post(
@@ -1070,11 +1085,17 @@ def test_ticket_escalation_idempotency_staff_scopes_and_state_machine(
     )
 
     # Alice 查询本人工单列表与详情，能完整看到处理结果回复与已关闭状态
+    auditor, _, _ = create_seeded_session_client(
+        app_instance, username="auditor", display_name="复核管理员", roles=["admin"])
+    archived = auditor.get(url).json()
+    assert archived["status"] == "CLOSED" and archived["context_snapshot"] == snapshot
+    assert len(archived["replies"]) == 3
+    assert auditor.get(f"/api/conversations/{conv_id}").status_code in (403,404)
     alice_detail = alice_client.get(f"/api/tickets/{ticket_id}")
     assert alice_detail.status_code == 200
     assert alice_detail.json()["status"] == "CLOSED"
-    assert len(alice_detail.json()["replies"]) == 1
-    assert "行政楼203窗口" in alice_detail.json()["replies"][0]["content"]
+    assert len(alice_detail.json()["replies"]) == 3
+    assert "行政楼203窗口" in alice_detail.json()["replies"][-1]["content"]
 
 
 def test_openapi_contract_pagination_bounds_and_ai_fallback(
@@ -1586,8 +1607,8 @@ def test_c_and_a_coordination_anon_session_reverify_history_filter_and_manual_ti
         "/api/staff/tickets/assignees",
         params={"category": "GENERAL"},
     )
-    assert assignees_resp.status_code == 200
-    assert len(assignees_resp.json()) >= 2  # 包含 admin 与 '*' 授权工作人员
+    assert assignees_resp.status_code == 403
+
 
     wc_list = wildcard_staff_client.get("/api/staff/tickets")
     assert wc_list.status_code == 200

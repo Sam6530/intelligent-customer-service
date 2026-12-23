@@ -109,12 +109,15 @@ class TicketEventItemResponse(BaseModel):
     actor_id: str
     actor_display_name: str
     event_type: str
+    previous_handler: str | None = None
+    next_handler: str | None = None
     from_status: str | None
     to_status: str
     created_at: datetime
 
 
 class TicketSummaryResponse(BaseModel):
+    uncovered: bool = False
     id: str
     title: str
     confirmed_question: str

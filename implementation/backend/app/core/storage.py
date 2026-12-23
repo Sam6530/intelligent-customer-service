@@ -18,6 +18,7 @@ _EXTENSION_MIME_MAP: dict[str, str] = {
     ".md": "text/markdown; charset=utf-8",
     ".txt": "text/plain; charset=utf-8",
     ".pdf": "application/pdf",
+    ".doc": "application/msword",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 }
 
@@ -48,6 +49,10 @@ def _validate_file_signature_and_extract_text(ext: str, raw_bytes: bytes) -> str
                 code="INVALID_FILE_CONTENT",
                 message="上传的PDF文件头校验失败，请确认文件为真实PDF文档",
             )
+        return None
+    if ext == ".doc":
+        if not raw_bytes.startswith(bytes.fromhex("d0cf11e0a1b11ae1")):
+            raise AppError(status_code=422, code="INVALID_FILE_CONTENT", message="请选择有效的 Word 文档。")
         return None
     if ext == ".docx":
         if not raw_bytes.startswith(b"PK\x03\x04"):

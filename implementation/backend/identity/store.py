@@ -15,24 +15,29 @@ from sqlalchemy.exc import IntegrityError
 if find_spec("app.models") and find_spec("app.models.identity"):
     from app.core.ids import new_opaque_id
     from app.identity.contracts import ALL_ROLES
-    from app.models.identity import StaffTicketScope, User, UserRole, UserSession
+    from app.models.identity import DispatchScope, StaffTicketScope, User, UserRole, UserSession
 
     users = User.__table__
     user_roles = UserRole.__table__
+    dispatch = DispatchScope.__table__
     staff_scopes = StaffTicketScope.__table__
     sessions = UserSession.__table__
     # Limit test DDL to identity tables, with SQLite's required INTEGER row ID.
     metadata = MetaData()
-    for table in (users, user_roles, staff_scopes, sessions):
+    for table in (users, user_roles, staff_scopes, sessions, dispatch):
         demo_table = table.to_metadata(metadata)
         if table in (user_roles, staff_scopes):
             demo_table.c.id.type = table.c.id.type.with_variant(Integer, "sqlite")
 else:
-    from .demo_schema import ALL_ROLES, metadata, new_opaque_id, sessions, staff_scopes, user_roles, users
+    from .demo_schema import ALL_ROLES, dispatch, metadata, new_opaque_id, sessions, staff_scopes, user_roles, users
 
 
 def _utc(timestamp: int) -> datetime:
     return datetime.fromtimestamp(timestamp, timezone.utc)
+
+
+class StudentAlreadyRegistered(Exception):
+    pass
 
 
 class DuplicateLogin(Exception):
@@ -93,20 +98,22 @@ class IdentityStore:
 
     def create_user(
         self, username: str, display_name: str, password_hash: str,
-        roles: Iterable[str] = ("student",),
+        roles: Iterable[str] = ("student",), *, student_number: str | None = None,
     ) -> str:
         user_id = new_opaque_id("usr")
         bindings = _role_rows(user_id, roles)
         try:
             with self.engine.begin() as conn:
                 conn.execute(insert(users).values(
-                    id=user_id, username=username, display_name=display_name,
+                    id=user_id, username=username, display_name=display_name, student_number=student_number,
                     password_hash=password_hash,
                 ))
                 conn.execute(insert(user_roles), bindings)
         except IntegrityError:
             with self.engine.connect() as conn:
                 existing = conn.scalar(select(users.c.id).where(users.c.username == username))
+                if not existing and student_number and conn.scalar(select(users.c.id).where(users.c.student_number == student_number)):
+                    raise StudentAlreadyRegistered() from None
             if existing is not None:
                 raise DuplicateLogin() from None
             raise
@@ -177,7 +184,7 @@ class IdentityStore:
                 sessions.c.session_token_hash == token_hash, sessions.c.revoked_at.is_(None),
             ).values(revoked_at=datetime.now(timezone.utc)))
 
-    def replace_roles(self, actor_id: str, target_id: str, roles: Iterable[str]) -> bool:
+    def replace_roles(self, actor_id: str, target_id: str, roles: Iterable[str], handling=None, assignment=None) -> bool:
         with self.engine.begin() as conn:
             # InnoDB locks the admin membership set in a consistent order. SQLite
             # ignores FOR UPDATE, so acquire its writer lock before reading that set.
@@ -198,6 +205,23 @@ class IdentityStore:
             bindings = _role_rows(target, roles, granted_by=actor_id)
             if admin_ids == {target} and all(item["role_code"] != "admin" for item in bindings):
                 raise LastAdmin()
+            if not any(b["role_code"] == "staff" for b in bindings):
+                if handling or assignment:
+                    raise ValueError("staff role required")
+                handling, assignment = [], []
+            if handling is not None or assignment is not None:
+                from .tickets import ALL_CAMPUS_CATEGORIES
+                if handling is None or assignment is None:
+                    raise ValueError("both scopes required")
+                for codes in (handling, assignment):
+                    if len(set(codes)) != len(codes) or (codes != ["*"] and not set(codes) <= ALL_CAMPUS_CATEGORIES):
+                        raise ValueError("invalid scope")
+                if "*" not in handling and not set(assignment) <= set(handling):
+                    raise ValueError("dispatch outside handling")
+                for table, codes in ((staff_scopes, handling), (dispatch, assignment)):
+                    conn.execute(delete(table).where(table.c.user_id == target))
+                    for code in codes:
+                        conn.execute(insert(table).values(user_id=target, scope_code=code))
             conn.execute(delete(user_roles).where(user_roles.c.user_id == target))
             conn.execute(insert(user_roles), bindings)
             return True
@@ -220,4 +244,10 @@ class IdentityStore:
                 item = result.setdefault(row.id, {"id": row.id, "display_name": row.display_name, "roles": []})
                 if row.role_code is not None:
                     item["roles"].append(row.role_code)
+            for field, table in (("handling", staff_scopes), ("dispatch", dispatch)):
+                for item in result.values():
+                    item[field] = []
+                for uid, code in conn.execute(select(table.c.user_id, table.c.scope_code)
+                                              .where(table.c.user_id.in_(result)).order_by(table.c.scope_code)):
+                    result[uid][field].append(code)
         return list(result.values()), total

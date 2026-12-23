@@ -43,7 +43,7 @@ class Settings(BaseSettings):
         ".md",
         ".txt",
         ".pdf",
-        ".docx",
+        ".doc", ".docx",
     ]
 
     # 分页规则（B提供上限，A消费）
@@ -87,7 +87,7 @@ class Settings(BaseSettings):
         elif isinstance(value, (list, tuple)):
             raw = [str(item).strip().lower() for item in value if str(item).strip()]
         else:
-            raw = [".md", ".txt", ".pdf", ".docx"]
+            raw = [".md", ".txt", ".pdf", ".doc", ".docx"]
         normalized: list[str] = []
         for ext in raw:
             normalized.append(ext if ext.startswith(".") else f".{ext}")

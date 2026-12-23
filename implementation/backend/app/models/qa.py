@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from sqlalchemy import (
+    Boolean,
     ForeignKey,
     Index,
     Integer,
@@ -22,6 +23,7 @@ class Conversation(Base):
 
     __tablename__ = "conversations"
     __table_args__ = (
+        Index("ix_memory_pending","memory_pending","updated_at"),
         Index("ix_conversations_user_updated", "user_id", "updated_at"),
         MYSQL_TABLE_ARGS,
     )
@@ -36,6 +38,10 @@ class Conversation(Base):
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
     )
+    memory_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    memory_until: Mapped[int] = mapped_column(Integer, server_default="0", nullable=False)
+    memory_revision: Mapped[int] = mapped_column(Integer, server_default="0", nullable=False)
+    memory_pending: Mapped[bool] = mapped_column(Boolean, server_default="1", nullable=False)
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     created_at: Mapped[datetime] = mapped_column(TZDateTime(), nullable=False, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(

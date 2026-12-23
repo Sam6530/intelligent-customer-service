@@ -13,6 +13,7 @@ class Principal:
     display_name: str
     roles: frozenset[str]
     ticket_categories: frozenset[str] = frozenset()
+    dispatch_categories: frozenset[str] = frozenset()
 
 
 def require_owner(actor: Principal, owner_id: str) -> None:

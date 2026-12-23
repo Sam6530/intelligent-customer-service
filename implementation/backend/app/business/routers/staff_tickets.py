@@ -41,6 +41,8 @@ def list_staff_tickets(
     status_filter: str | None = Query(default=None, alias="status"),
     category: str | None = Query(default=None, max_length=64),
     assigned_to_me: bool = Query(default=False),
+    group: str = "",
+    q: str = Query(default="", max_length=200),
     auth: AuthContext = Depends(require_staff_or_admin),
     db: Session = Depends(get_db),
 ) -> PageResponse[TicketSummaryResponse]:
@@ -51,7 +53,7 @@ def list_staff_tickets(
         page_size=page_size,
         status=status_filter,
         category=category,
-        assigned_to_me=assigned_to_me,
+        assigned_to_me=assigned_to_me, group=group, q=q,
     )
 
 

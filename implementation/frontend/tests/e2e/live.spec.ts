@@ -35,7 +35,7 @@ test('真实 B/C 登录、问答、反馈、工单与管理接口', async ({page
   await page.locator('table a').first().click({timeout:5000})
   await expect(page.getByRole('button',{name:'评价回答'}).first()).toBeVisible()
   await page.getByRole('button',{name:'退出',exact:true}).click()
-  await page.getByRole('button',{name:'登录 / 注册'}).click()
+  await page.getByRole('button',{name:'登录'}).click()
   await page.getByRole('textbox',{name:'账号',exact:true}).fill('admin_demo')
   await pwd.fill(password)
   await login.click()

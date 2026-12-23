@@ -80,7 +80,7 @@ class Ticket(Base):
         "TicketEvent",
         back_populates="ticket",
         cascade="all, delete-orphan",
-        order_by="TicketEvent.created_at.asc()",
+        order_by="(TicketEvent.created_at.asc(), TicketEvent.id.asc())",
     )
 
 

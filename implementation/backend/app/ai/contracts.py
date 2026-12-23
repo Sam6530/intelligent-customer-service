@@ -106,6 +106,7 @@ class GenerateAnswerRequest:
     history: list[ConversationTurnContext]
     auth_context: AuthContext
     timeout_seconds: float
+    summary: str = ""
 
 
 @dataclass(frozen=True)

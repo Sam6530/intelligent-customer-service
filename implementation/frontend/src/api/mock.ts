@@ -4,9 +4,9 @@ const now = () => new Date().toISOString()
 let counter = 0
 const uid = () => `demo-${++counter}`
 const users: User[] = [
-  { id: 'demo-student', display_name: '演示同学', roles: ['student'] },
-  { id: 'demo-staff', display_name: '演示工作人员', roles: ['staff'] },
-  { id: 'demo-admin', display_name: '演示管理员', roles: ['admin'] },
+  { id: 'demo-student', display_name: '林知远', roles: ['student'] },
+  { id: 'demo-staff', display_name: '工作人员', roles: ['staff'] },
+  { id: 'demo-admin', display_name: '管理员', roles: ['admin'] },
 ]
 const accounts = new Map(users.map((u, i) => [['student', 'staff', 'admin'][i]!, { user: u, password: 'demo-only' }]))
 let current: User | null = null
@@ -77,9 +77,10 @@ export async function mockFetch(path: string, init: RequestInit): Promise<Respon
       const admin = p[0] === 'admin'
       const staff = p[0] === 'staff'
       if (admin) role('admin')
-      if (staff) role('staff')
+      if (staff && !auth().roles.includes('admin')) role('staff')
       if (admin || staff) p.shift()
       if (p[0] === 'knowledge') {
+        if (admin && method === 'POST' && p[1] === 'preview-url') return {title:'办事指南',source_name:'校园服务',source_url:body.url,content:'办事指南正文'}
         if (admin && method === 'POST' && p[1] === 'upload') {
           const form=init.body as FormData
           const file=form.get('file') as File

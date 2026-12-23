@@ -94,11 +94,11 @@ class CampusAI:
 
     def generate_answer(self, req: GenerateAnswerRequest) -> GenerateAnswerResult:
         history = []
-        for turn in req.history[-3:]:
+        for turn in req.history:
             history.append({"role": "user", "content": turn.question})
             history.append({"role": "assistant", "content": turn.answer})
         result = self.engine.answer(req.request_id, req.question, RequestAccess(req.auth_context),
-                                    history, timeout=req.timeout_seconds)
+                                    history, summary=req.summary, timeout=req.timeout_seconds)
         errors = {"MODEL_TIMEOUT": "AI_TIMEOUT", "MODEL_RATE_LIMIT": "AI_RATE_LIMITED",
                   "AI_BUSY": "AI_RATE_LIMITED"}
         return GenerateAnswerResult(

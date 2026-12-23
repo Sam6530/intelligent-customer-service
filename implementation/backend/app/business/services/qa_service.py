@@ -506,45 +506,8 @@ def ask_question_in_conversation(
                     )
                     db.flush()
 
-                recent_questions = db.scalars(
-                    select(QuestionMessage)
-                    .options(
-                        selectinload(QuestionMessage.answer).selectinload(Answer.citations)
-                    )
-                    .where(QuestionMessage.conversation_id == conversation_id)
-                    .order_by(QuestionMessage.sequence_no.desc())
-                    .limit(settings.qa_history_window_turns)
-                ).all()
-                hist_knw_ids = list(
-                    {
-                        cit.knowledge_id
-                        for q in recent_questions
-                        if q.answer is not None
-                        for cit in q.answer.citations
-                    }
-                )
-                hist_docs = (
-                    {
-                        d.id: d
-                        for d in db.scalars(
-                            select(KnowledgeDocument).where(
-                                KnowledgeDocument.id.in_(hist_knw_ids)
-                            )
-                        ).all()
-                    }
-                    if hist_knw_ids
-                    else {}
-                )
-                history_turns = [
-                    ConversationTurnContext(
-                        question=q.content,
-                        answer=q.answer.content,
-                        status=q.answer.status,
-                    )
-                    for q in reversed(recent_questions)
-                    if q.answer is not None
-                    and _is_historical_answer_permitted_for_context(q.answer, hist_docs, auth)
-                ]
+                from app.ai.memory import load_history
+                history_turns, summary = load_history(db, conv, auth)
             break
         except IntegrityError:
             if _attempt == 1:
@@ -566,6 +529,7 @@ def ask_question_in_conversation(
                 request_id=body.request_id,
                 question=body.question,
                 history=history_turns,
+                summary=summary,
                 auth_context=auth,
                 timeout_seconds=settings.ai_timeout_seconds,
             )
@@ -807,6 +771,8 @@ def ask_question_in_conversation(
                             "..." if len(body.question) > 40 else ""
                         )
                     conv.updated_at = now
+                    conv.memory_pending = True
+                    conv.memory_revision += 1
 
                     if idem is not None:
                         idem.state = "SUCCEEDED"

@@ -11,7 +11,7 @@ from .index import split
 from .types import Knowledge
 
 
-def document_text(doc):
+def document_text(doc, renew=None):
     if not doc.attachment_full_path or not doc.content.startswith("[受控文档附件："):
         return doc.content
     path = Path(doc.attachment_full_path)
@@ -27,12 +27,12 @@ def document_text(doc):
         document = ElementTree.fromstring(xml)
         return "\n".join("".join(t.text or "" for t in p.findall(".//{*}t"))
                          for p in document.findall(".//{*}p"))
+    if suffix == ".doc":
+        from app.scripts.nbu_extract import plain_doc
+        return plain_doc(path.read_bytes()).replace("\r", "\n")
     if suffix == ".pdf":
-        from pypdf import PdfReader
-        reader = PdfReader(path)
-        if reader.is_encrypted or len(reader.pages) > 200:
-            raise ValueError("INVALID_DOCUMENT")
-        return "\n".join(page.extract_text() or "" for page in reader.pages)
+        from .pdf_text import pdf_text
+        return pdf_text(path, renew)
     raise ValueError("UNSUPPORTED_FORMAT")
 
 
@@ -48,7 +48,7 @@ def run_once(worker_id):
             if not doc:
                 raise ValueError("MISSING_DOCUMENT")
             knowledge = Knowledge(doc.knowledge_id, str(doc.version), doc.title,
-                                  doc.source_name, document_text(doc), doc.visibility_scope)
+                                  doc.source_name, document_text(doc, lambda: gateway.renew_index_task_lease(**claim)), doc.visibility_scope)
             drafts = [ChunkDraft(i, part.excerpt) for i, part in enumerate(split(knowledge))]
         # B checks the lease, attempt and publication lifecycle inside the write transaction.
         return gateway.complete_index_task(**claim, chunks=drafts)
@@ -62,7 +62,12 @@ def run_once(worker_id):
 
 def main():
     worker_id = "ai-" + uuid4().hex[:16]
+    from .memory import compress_once
     while True:
+        try:
+            compress_once()
+        except Exception:
+            logging.exception("会话摘要任务失败，将重试")
         try:
             if run_once(worker_id) is None:
                 time.sleep(1)

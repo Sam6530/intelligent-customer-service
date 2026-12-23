@@ -3,7 +3,9 @@ from __future__ import annotations
 import hashlib
 import json
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, and_, or_
+from app.models.identity import DispatchScope, TicketRead
+from app.identity.deps import reverify_auth_in_tx
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -120,6 +122,17 @@ def _to_ticket_detail(
         user_ids.add(r.author_id)
     for ev in ticket.events:
         user_ids.add(ev.actor_id)
+    transfers = {}
+    for ev in ticket.events:
+        if ev.event_type == "ASSIGNED":
+            try:
+                data = json.loads(ev.detail_json or "{}")
+            except ValueError:
+                continue
+            if isinstance(data, dict):
+                pair = tuple(data.get(k) for k in ("previous_id", "assignee_id"))
+                transfers[ev.id] = pair
+                user_ids.update(uid for uid in pair if isinstance(uid, str))
     names = _load_display_names(db, user_ids)
 
     try:
@@ -151,6 +164,8 @@ def _to_ticket_detail(
                 actor_id=ev.actor_id,
                 actor_display_name=names.get(ev.actor_id, "系统用户"),
                 event_type=ev.event_type,
+                previous_handler=names.get(transfers.get(ev.id, (None, None))[0]),
+                next_handler=names.get(transfers.get(ev.id, (None, None))[1]),
                 from_status=ev.from_status,
                 to_status=ev.to_status,
                 created_at=ev.created_at,
@@ -583,7 +598,33 @@ def get_my_ticket_detail(
     return _to_ticket_detail(db, ticket)
 
 
-def _assert_staff_authorized_for_ticket(auth: AuthContext, ticket: Ticket) -> None:
+def dispatch_codes(db, auth):
+    if ROLE_ADMIN in auth.roles:
+        return ALL_CAMPUS_CATEGORIES
+    grants = set(db.scalars(select(DispatchScope.scope_code).where(DispatchScope.user_id == auth.user_id)))
+    return {cat for cat in ALL_CAMPUS_CATEGORIES if auth.can_handle_ticket_category(cat)
+            and (cat in grants or "*" in grants)}
+
+
+def visible(db, auth):
+    if ROLE_ADMIN in auth.roles:
+        return True
+    categories = [cat for cat in ALL_CAMPUS_CATEGORIES if auth.can_handle_ticket_category(cat)]
+    return and_(Ticket.category.in_(categories), or_(
+        and_(Ticket.status == "OPEN", Ticket.assignee_id.is_(None)),
+        Ticket.assignee_id == auth.user_id, Ticket.category.in_(dispatch_codes(db, auth))))
+
+
+def covered_categories(db):
+    rows = set(db.scalars(select(StaffTicketScope.scope_code).join(User, User.id == StaffTicketScope.user_id)
+        .where(User.is_active.is_(True), User.roles.any(UserRole.role_code == ROLE_STAFF),
+               ~User.roles.any(UserRole.role_code == ROLE_ADMIN))))
+    return ALL_CAMPUS_CATEGORIES if "*" in rows else rows
+
+
+def _assert_staff_authorized_for_ticket(db, auth, ticket):
+    if not db.scalar(select(Ticket.id).where(Ticket.id == ticket.id, visible(db, auth))):
+        raise AppError(status_code=403, code="STAFF_SCOPE_FORBIDDEN", message="工单已转交或权限已变更，请刷新列表。")
     if not auth.can_handle_ticket_category(ticket.category):
         raise AppError(
             status_code=403,
@@ -601,6 +642,8 @@ def list_staff_tickets(
     status: str | None = None,
     category: str | None = None,
     assigned_to_me: bool = False,
+    group: str = "",
+    q: str = "",
 ) -> PageResponse[TicketSummaryResponse]:
     assert auth.user_id is not None
     page, page_size, offset = validate_pagination(page, page_size)
@@ -609,7 +652,17 @@ def list_staff_tickets(
     if not is_unrestricted and not auth.staff_ticket_scopes:
         return PageResponse(items=[], total=0, page=page, page_size=page_size)
 
-    filters = []
+    filters = [visible(db, auth)]
+    if q.strip():
+        filters.append(Ticket.title.contains(q.strip(), autoescape=True))
+    if group == "queue":
+        filters.extend([Ticket.assignee_id.is_(None), Ticket.status == "OPEN"])
+    elif group == "supervise":
+        filters.extend([Ticket.category.in_(dispatch_codes(db, auth)), Ticket.assignee_id != auth.user_id])
+    elif group == "gap":
+        if ROLE_ADMIN not in auth.roles:
+            raise AppError(status_code=403, code="FORBIDDEN", message="仅管理员可查看覆盖缺口")
+        filters.extend([Ticket.status == "OPEN", Ticket.category.not_in(covered_categories(db))])
     if not is_unrestricted:
         filters.append(Ticket.category.in_(list(auth.staff_ticket_scopes)))
 
@@ -640,8 +693,12 @@ def list_staff_tickets(
 
     uids = {t.user_id for t in tickets} | {t.assignee_id for t in tickets if t.assignee_id}
     names = _load_display_names(db, uids)
+    covered = covered_categories(db) if ROLE_ADMIN in auth.roles else ALL_CAMPUS_CATEGORIES
+    summaries = [_to_ticket_summary(t, names) for t in tickets]
+    for row in summaries:
+        row.uncovered = row.status == "OPEN" and row.category not in covered
     return PageResponse(
-        items=[_to_ticket_summary(t, names) for t in tickets],
+        items=summaries,
         total=total,
         page=page,
         page_size=page_size,
@@ -655,6 +712,8 @@ def list_authorized_staff_assignees(
     category: str | None = None,
 ) -> list[StaffAssigneeOptionResponse]:
     """返回指定分类（或当前工作人员可见分类）下获授权接收工单的活跃工作人员与管理员列表。"""
+    if not category or not category.strip():
+        raise AppError(status_code=422, code="CATEGORY_REQUIRED", message="请选择工单分类")
     cat: str | None = None
     if category and category.strip():
         cat = category.strip().upper()
@@ -664,11 +723,11 @@ def list_authorized_staff_assignees(
                 code="INVALID_CATEGORY",
                 message=f"工单分类无效：{category}",
             )
-        if not auth.can_handle_ticket_category(cat):
+        if cat not in dispatch_codes(db, auth):
             raise AppError(
                 status_code=403,
                 code="STAFF_SCOPE_FORBIDDEN",
-                message=f"您未被授权查询分类为 {cat} 的可分派人员",
+                message="没有该分类的分派权限",
             )
 
     candidate_users = db.scalars(
@@ -715,12 +774,12 @@ def get_staff_ticket_detail(
             code="TICKET_NOT_FOUND",
             message="请求的工单不存在",
         )
-    _assert_staff_authorized_for_ticket(auth, ticket)
+    _assert_staff_authorized_for_ticket(db, auth, ticket)
     return _to_ticket_detail(db, ticket)
 
 
 def _verify_target_assignee(db: Session, assignee_id: str, category: str) -> User:
-    target = db.get(User, assignee_id)
+    target = db.get(User, assignee_id, with_for_update=True, populate_existing=True)
     if target is None or not target.is_active:
         raise AppError(
             status_code=404,
@@ -770,8 +829,10 @@ def assign_staff_ticket(
             code="TICKET_NOT_FOUND",
             message="请求的工单不存在",
         )
-    _assert_staff_authorized_for_ticket(auth, ticket)
-
+    auth = reverify_auth_in_tx(db, auth)
+    if not body.assignee_id and ticket.assignee_id and auth.can_handle_ticket_category(ticket.category):
+        raise AppError(status_code=409, code="ALREADY_CLAIMED", message="该单已有处理人，请刷新列表")
+    _assert_staff_authorized_for_ticket(db, auth, ticket)
     if ticket.status == "CLOSED":
         raise AppError(
             status_code=409,
@@ -785,7 +846,16 @@ def assign_staff_ticket(
             message=f"当前工单状态 {ticket.status} 不允许执行分派操作",
         )
 
-    target_assignee_id = (body.assignee_id or "").strip() or auth.user_id
+    raw = body.assignee_id
+    if raw is not None and not raw.strip():
+        raise AppError(status_code=422, code="INVALID_ASSIGNEE", message="处理人不能为空白")
+    target_assignee_id = raw.strip() if raw else auth.user_id
+    claim = ticket.status == "OPEN" and ticket.assignee_id is None and target_assignee_id == auth.user_id
+    if not claim and ticket.category not in dispatch_codes(db, auth):
+        raise AppError(status_code=403, code="DISPATCH_FORBIDDEN", message="没有该分类的分派权限")
+    if target_assignee_id == ticket.assignee_id:
+        raise AppError(status_code=409, code="SAME_HANDLER", message="请另选处理人")
+    previous_id = ticket.assignee_id
     if target_assignee_id != auth.user_id:
         _verify_target_assignee(db, target_assignee_id, ticket.category)
 
@@ -793,6 +863,7 @@ def assign_staff_ticket(
     prev_status = ticket.status
     ticket.assignee_id = target_assignee_id
     ticket.status = "ASSIGNED"
+    ticket.replied_at = None
     ticket.assigned_at = now
     ticket.updated_at = now
 
@@ -803,7 +874,7 @@ def assign_staff_ticket(
         event_type="ASSIGNED",
         from_status=prev_status,
         to_status="ASSIGNED",
-        detail_json=json.dumps({"assignee_id": target_assignee_id}, ensure_ascii=False),
+        detail_json=json.dumps({"previous_id": previous_id, "assignee_id": target_assignee_id}, ensure_ascii=False),
         created_at=now,
     )
     db.add(ev)
@@ -832,7 +903,8 @@ def reply_staff_ticket(
             code="TICKET_NOT_FOUND",
             message="请求的工单不存在",
         )
-    _assert_staff_authorized_for_ticket(auth, ticket)
+    auth = reverify_auth_in_tx(db, auth)
+    _assert_staff_authorized_for_ticket(db, auth, ticket)
 
     if ticket.status == "OPEN":
         raise AppError(
@@ -913,7 +985,8 @@ def close_staff_ticket(
             code="TICKET_NOT_FOUND",
             message="请求的工单不存在",
         )
-    _assert_staff_authorized_for_ticket(auth, ticket)
+    auth = reverify_auth_in_tx(db, auth)
+    _assert_staff_authorized_for_ticket(db, auth, ticket)
 
     if ticket.status == "OPEN":
         raise AppError(
@@ -968,3 +1041,45 @@ def close_staff_ticket(
     db.commit()
     db.refresh(ticket)
     return _to_ticket_detail(db, ticket)
+
+
+def latest_event():
+    return (select(TicketEvent.id).where(TicketEvent.ticket_id == Ticket.id)
+            .order_by(TicketEvent.created_at.desc(), TicketEvent.id.desc())
+            .correlate(Ticket).limit(1).scalar_subquery())
+
+
+def alerts(db, auth, workspace):
+    staff = workspace == "staff"
+    gate = visible(db, auth) if staff else Ticket.user_id == auth.user_id
+    waiting = Ticket.status.in_(["OPEN", "ASSIGNED"])
+    if staff:
+        waiting = and_(waiting, or_(Ticket.status == "OPEN", Ticket.assignee_id == auth.user_id))
+    rows = db.execute(select(Ticket.id, TicketEvent.id, TicketEvent.actor_id, TicketRead.event_id,
+                             TicketEvent.event_type, waiting)
+        .select_from(Ticket).join(TicketEvent, TicketEvent.id == latest_event())
+        .outerjoin(TicketRead, and_(TicketRead.ticket_id == Ticket.id,
+                    TicketRead.workspace == workspace, TicketRead.user_id == auth.user_id))
+        .where(gate, waiting if staff else True))
+    dots = {}
+    for tid, eid, actor, seen, kind, pending in rows:
+        if eid != seen and actor != auth.user_id and (staff or kind != "CREATED"):
+            dots[tid] = "red"
+        elif pending:
+            dots[tid] = "blue"
+    return dots
+
+
+def acknowledge(db, auth, ticket_id, workspace, event_id):
+    ticket = db.scalar(select(Ticket).where(Ticket.id == ticket_id).with_for_update())
+    auth = reverify_auth_in_tx(db, auth)
+    if not ticket or (workspace == "mine" and ticket.user_id != auth.user_id):
+        raise AppError(status_code=404, code="TICKET_NOT_FOUND", message="工单不存在")
+    if workspace == "staff":
+        _assert_staff_authorized_for_ticket(db, auth, ticket)
+    current = db.scalar(select(latest_event()).select_from(Ticket).where(Ticket.id == ticket_id))
+    if current != event_id:
+        raise AppError(status_code=409, code="NEW_EVENT", message="工单有新动态，请刷新")
+    db.merge(TicketRead(user_id=auth.user_id, ticket_id=ticket_id, workspace=workspace, event_id=event_id))
+    db.commit()
+    return {"ok": True}

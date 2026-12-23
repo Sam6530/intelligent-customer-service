@@ -11,7 +11,9 @@ from sqlalchemy import Connection
 from .access import Principal
 from .errors import IdentityError
 from .security import Settings, digest_token, hash_password, new_token, verify_password
-from .store import DuplicateLogin, ForbiddenRoleChange, IdentityStore, LastAdmin, SessionRecord
+import csv
+from pathlib import Path
+from .store import StudentAlreadyRegistered, DuplicateLogin, ForbiddenRoleChange, IdentityStore, LastAdmin, SessionRecord
 
 
 Username = Annotated[
@@ -25,7 +27,14 @@ class InputModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+def matches_student(number: str, name: str) -> bool:
+    with Path(__file__).with_name("roster.csv").open(encoding="utf-8-sig", newline="") as file:
+        return any(row["student_number"] == number and row["name"] == name
+                   for row in csv.DictReader(file))
+
+
 class Registration(InputModel):
+    student_number: str = Field(pattern=r"^[0-9]{9}$")
     username: Username
     display_name: DisplayName
     password: str = Field(min_length=8, max_length=128, repr=False, json_schema_extra={"writeOnly": True})
@@ -37,6 +46,8 @@ class Login(InputModel):
 
 
 class RoleChange(InputModel):
+    handling: list[str] | None = None
+    dispatch: list[str] | None = None
     roles: list[Role] = Field(min_length=1, max_length=3)
 
     @field_validator("roles")
@@ -57,8 +68,13 @@ class UserView(BaseModel):
     roles: list[Role]
 
 
+class ManagedUser(UserView):
+    handling: list[str]
+    dispatch: list[str]
+
+
 class UserPage(BaseModel):
-    items: list[UserView]
+    items: list[ManagedUser]
     total: int
     page: int
     page_size: int
@@ -159,8 +175,13 @@ def create_identity_router(
         dependencies=[Depends(check_csrf)],
     )
     def register(payload: Registration):
+        if not matches_student(payload.student_number, payload.display_name):
+            raise IdentityError(422, "STUDENT_MISMATCH", "学号与姓名不匹配，请核对后重试。")
         try:
-            store.create_user(payload.username, payload.display_name, hash_password(payload.password))
+            store.create_user(payload.username, payload.display_name, hash_password(payload.password),
+                              student_number=payload.student_number)
+        except StudentAlreadyRegistered:
+            raise IdentityError(409, "STUDENT_REGISTERED", "该学号已注册，请直接登录。") from None
         except DuplicateLogin:
             raise IdentityError(409, "LOGIN_NAME_TAKEN", "该登录名已被使用。") from None
         return {"ok": True}
@@ -217,7 +238,9 @@ def create_identity_router(
         _csrf: None = Depends(check_csrf),
     ) -> Response:
         try:
-            found = store.replace_roles(admin.id, id, payload.roles)
+            found = store.replace_roles(admin.id, id, payload.roles, payload.handling, payload.dispatch)
+        except ValueError:
+            raise IdentityError(422, "INVALID_SCOPE", "请检查分类，分派范围必须包含在处理范围内。") from None
         except ForbiddenRoleChange:
             raise IdentityError(403, "FORBIDDEN", "此操作需要管理员权限。") from None
         except LastAdmin:

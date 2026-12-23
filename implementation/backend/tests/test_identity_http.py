@@ -37,7 +37,7 @@ class IdentityHttpTests(unittest.TestCase):
         response = client.post(
             "/api/auth/register",
             headers=self.csrf(client),
-            json={"username": name, "display_name": "测试学生", "password": self.password},
+            json={"username": name, "display_name": "张零", "student_number":"246002000", "password": self.password},
         )
         self.assertEqual(response.status_code, 201, response.text)
         self.assertEqual(response.json(), {"ok": True})
@@ -71,6 +71,14 @@ class IdentityHttpTests(unittest.TestCase):
         self.assertTrue(error["request_id"].strip())
         self.assertNotIn(self.password, response.text)
 
+    def test_registration_requires_matching_unused_student(self):
+        def post(number, name, username):
+            return self.client.post("/api/auth/register", headers=self.csrf(self.client),
+                json=dict(student_number=number, display_name=name, username=username, password=self.password))
+        self.assertEqual(post("246002000", "张一", "other").status_code, 422)
+        self.assertEqual(post("246002000", "张零", "first").status_code, 201)
+        self.assertEqual(post("246002000", "张零", "second").status_code, 409)
+
     def test_registration_keeps_browser_anonymous_and_rejects_duplicate(self):
         self.assert_error(self.client.get("/api/auth/me"), 401, "AUTH_REQUIRED")
         user_id = self.register(self.client, "student.one")
@@ -78,13 +86,13 @@ class IdentityHttpTests(unittest.TestCase):
         response = self.client.post(
             "/api/auth/register",
             headers=self.csrf(self.client),
-            json={"username": "student.one", "display_name": "另一用户", "password": self.password},
+            json={"username": "student.one", "display_name": "张一", "student_number":"246002001", "password": self.password},
         )
         self.assert_error(response, 409, "LOGIN_NAME_TAKEN")
         self.assertEqual(self.login(self.client, "student.one"), {
-            "id": user_id, "display_name": "测试学生", "roles": ["student"],
+            "id": user_id, "display_name": "张零", "roles": ["student"],
         })
-        self.assertEqual(self.client.get("/api/auth/me").json()["display_name"], "测试学生")
+        self.assertEqual(self.client.get("/api/auth/me").json()["display_name"], "张零")
 
     def test_routing_and_database_errors_share_error_contract(self):
         self.assert_error(self.client.get("/api/unknown"), 404, "NOT_FOUND")
@@ -101,8 +109,8 @@ class IdentityHttpTests(unittest.TestCase):
             "/api/auth/register",
             headers=self.csrf(self.client),
             json={
-                "username": "student.two",
-                "display_name": "测试学生",
+                "username": "student.two", "student_number":"246002000",
+                "display_name": "张零",
                 "password": self.password,
                 "roles": ["admin"],
             },
@@ -139,7 +147,7 @@ class IdentityHttpTests(unittest.TestCase):
                 response = self.client.post(
                     "/api/auth/register",
                     headers=headers,
-                    json={"username": "student.four", "display_name": "测试学生", "password": self.password},
+                    json={"username": "student.four", "display_name": "张零", "student_number":"246002000", "password": self.password},
                 )
                 self.assert_error(response, 403, "CSRF_INVALID")
         self.assertIsNone(self.store.credentials("student.four"))

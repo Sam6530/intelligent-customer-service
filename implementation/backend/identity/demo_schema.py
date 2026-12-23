@@ -20,6 +20,7 @@ def timestamp(name: str) -> Column:
 users = Table(
     "users", metadata,
     Column("id", String(36), primary_key=True),
+    Column("student_number", String(32), unique=True),
     Column("username", String(64), nullable=False, unique=True),
     Column("display_name", String(100), nullable=False),
     Column("password_hash", String(255), nullable=False),
@@ -50,4 +51,10 @@ sessions = Table(
     Column("expires_at", DateTime, nullable=False),
     Column("revoked_at", DateTime),
     timestamp("created_at"), timestamp("last_seen_at"),
+)
+
+dispatch = Table(
+    "ticket_dispatch_scopes", metadata,
+    Column("user_id", String(36), primary_key=True),
+    Column("scope_code", String(64), primary_key=True),
 )

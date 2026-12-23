@@ -212,33 +212,33 @@ def seed_all(*, skip_users: bool = False, build_stub_chunks: bool = False) -> No
 
         admin_user_id = _upsert_user(
             "admin_demo",
-            "系统管理员（合成账号）",
+            "系统管理员",
             admin_pwd,
             [ROLE_ADMIN],
         )
         _upsert_user(
             "staff_academic",
-            "教务学籍专员（合成账号）",
+            "教务学籍专员",
             staff_pwd,
             [ROLE_STAFF],
             staff_scopes=["ACADEMIC", "FINANCIAL_AID"],
         )
         _upsert_user(
             "staff_dorm",
-            "宿管后勤专员（合成账号）",
+            "宿管后勤专员",
             staff_pwd,
             [ROLE_STAFF],
             staff_scopes=["DORM_LOGISTICS"],
         )
         _upsert_user(
             "student_alice",
-            "张同学（合成学生账号）",
+            "张同学",
             student_pwd,
             [ROLE_STUDENT],
         )
         _upsert_user(
             "student_bob",
-            "李同学（合成学生账号）",
+            "李同学",
             student_pwd,
             [ROLE_STUDENT],
         )

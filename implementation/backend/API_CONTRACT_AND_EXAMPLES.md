@@ -606,12 +606,12 @@
 
 | 当前状态 | 允许的操作 | 禁止的操作（返回 `409 INVALID_STATE_TRANSITION`） | 处理人与范围限制 |
 |---|---|---|---|
-| `OPEN`（待分派） | `assign`（认领或分派 -> `ASSIGNED`） | `reply`、`close`（未分派禁止直接回复或关闭） | 操作人须具备该工单 `category` 授权（越界 `403 STAFF_SCOPE_FORBIDDEN`）；指定他人 `assignee_id` 时目标账号必须为活跃 `staff`/`admin`（否则 `422 INVALID_ASSIGNEE_ROLE`）且具备该分类授权（否则 `403 ASSIGNEE_OUT_OF_SCOPE`） |
+| `OPEN`（待分派） | `assign`（认领或分派 -> `ASSIGNED`） | `reply`、`close`（未分派禁止直接回复或关闭） | 操作人须具备该工单 `category` 授权（越界 `403 STAFF_SCOPE_FORBIDDEN`）；指定他人须有该类分派权，目标账号必须为活跃 `staff`/`admin`（否则 `422 INVALID_ASSIGNEE_ROLE`）且具备该分类授权（否则 `403 ASSIGNEE_OUT_OF_SCOPE`） |
 | `ASSIGNED`（处理中） | `reply`（回复 -> `REPLIED`）、`assign`（改派 -> `ASSIGNED`） | `close`（**未向用户提交处理回复前禁止直接关闭**） | `reply` 仅允许当前 `assignee_id` 本人或 `admin` 执行（其他工作人员返回 `403 TICKET_NOT_ASSIGNEE`） |
 | `REPLIED`（已回复待结单） | `reply`（追加回复 -> `REPLIED`）、`close`（结单 -> `CLOSED`）、`assign`（改派 -> `ASSIGNED`） | — | `reply` 与 `close` 仅允许当前 `assignee_id` 本人或 `admin` 执行（其他工作人员返回 `403 TICKET_NOT_ASSIGNEE`） |
 | `CLOSED`（已关闭） | 只读查看 | `assign`、`reply`、`close`（已关闭工单禁止任何状态变更） | 本人通过 `GET /api/tickets/{id}` 查看，获授权工作人员通过 `GET /api/staff/tickets/{id}` 查看 |
 
-> 辅助接口：`GET /api/staff/tickets/assignees?category=ACADEMIC` 返回该分类下可合法接收分派的工作人员与管理员列表 `[{"id": "usr_...", "display_name": "教务王老师", "roles": ["staff"], "staff_ticket_scopes": ["ACADEMIC"]}]`，便于 A 渲染分派下拉框；认领给本人时 `POST /api/staff/tickets/{id}/assign` 直接传 `{}` 即可。
+> 辅助接口：`GET /api/staff/tickets/assignees?category=ACADEMIC` 仅供该类分派人员或管理员查询，返回该分类下可合法接收分派的工作人员与管理员列表 `[{"id": "usr_...", "display_name": "教务王老师", "roles": ["staff"], "staff_ticket_scopes": ["ACADEMIC"]}]`，便于 A 渲染分派下拉框；认领给本人时 `POST /api/staff/tickets/{id}/assign` 直接传 `{}` 即可。
 
 ### 4.5 工单分派、回复、关闭与详情示例
 
@@ -636,3 +636,30 @@
      （`resolution_note` 可选，传 `{}` 亦可）
    - 响应 `200 OK`：返回完整 `TicketDetailResponse`（`status: "CLOSED"`，`closed_at` 非空，`events` 完整记录 `CREATED -> ASSIGNED -> REPLIED -> CLOSED`）。
 4. **工单详情 `GET /api/tickets/{id}`（本人）与 `GET /api/staff/tickets/{id}`（工作人员）**：均返回上述完整 `TicketDetailResponse` 结构（跨用户读取他人私人工单返回 `403 OBJECT_FORBIDDEN`）。
+
+## 工单查询与改派示例
+
+- GET /api/staff/tickets?group=queue&category=ACADEMIC&q=休学&page=1&page_size=8 查询待认领工单。先按分类和状态限制可见范围，再过滤标题、计数与分页。本人各组用 assigned_to_me=true 和 status 参数。group=supervise 查看有分派权分类内他人负责的工单。管理员用 group=gap 查没有在用普通工作人员覆盖的待认领单。
+- GET /api/staff/tickets/assignees?category=ACADEMIC 缺少分类返回 422，无分派权返回 403。POST /api/staff/tickets/{id}/assign 用 {} 认领，用 {"assignee_id":"乙的账号ID"} 明确分派或改派。后到的空请求返回 409，空白 ID 返回 422，重复指定原处理人返回 409。改派给本人也需要分派权。提交前复查双方权限。撤权后访问原详情返回 403。
+- GET /api/tickets/alerts 可返回 {"handling":["ACADEMIC"],"dispatch":[],"mine":{},"staff":{"t1":"red","t2":"blue"}}。POST /api/tickets/t1/read 发送 {"workspace":"staff","event_id":"e1"}，成功返回 {"ok":true}，事件过期返回 409。个人视图使用 mine。已读按用户、工单和视图分别保存。
+
+同一工单 t1 的详情节选如下。甲回复后丙改派给乙，乙回复后丙再交回甲。第二次改派完成时仍需甲重新回复才能关闭。
+
+```json
+{
+  "id":"t1","status":"ASSIGNED","assignee_display_name":"甲","resolution_note":null,
+  "context_snapshot":[{"question":"需要什么材料？","answer":"请准备申请表。"}],
+  "replies":[
+    {"author_display_name":"甲","content":"请先填写申请表。","created_at":"2026-12-20T08:00:00Z"},
+    {"author_display_name":"乙","content":"材料已核对。","created_at":"2026-12-20T08:10:00Z"}
+  ],
+  "events":[
+    {"actor_display_name":"丙","previous_handler":"甲","next_handler":"乙","from_status":"REPLIED","to_status":"ASSIGNED","created_at":"2026-12-20T08:05:00Z"},
+    {"actor_display_name":"丙","previous_handler":"乙","next_handler":"甲","from_status":"REPLIED","to_status":"ASSIGNED","created_at":"2026-12-20T08:15:00Z"}
+  ]
+}
+```
+
+直接提交时 context_snapshot 为 []，人工历史照常返回。旧事件缺失交接字段时 previous_handler 或 next_handler 为 null，不用当前处理人补写。结单后例如 {"status":"CLOSED","resolution_note":"已核验材料"}。
+
+统一入口见[工单接口约定](../../initialization/docs/接口协调与契约.md#工单授权与提醒)。

@@ -7,7 +7,7 @@ from identity.tickets import TicketAccess, authorize_ticket_action, require_tick
 
 
 class TicketTests(unittest.TestCase):
-    handler = Principal("s1", "甲", frozenset({"staff"}), ticket_categories=frozenset({"ACADEMIC"}))
+    handler = Principal("s1", "甲", frozenset({"staff"}), ticket_categories=frozenset({"ACADEMIC"}), dispatch_categories=frozenset({"ACADEMIC"}))
     colleague = replace(handler, id="s2")
     outsider = replace(handler, id="s3", ticket_categories=frozenset({"FINANCE"}))
     admin = Principal("a1", "管理员", frozenset({"admin"}))

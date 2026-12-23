@@ -9,6 +9,7 @@ x-backend: &backend
     DATABASE_URL: mysql+pymysql://campus:${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}@mysql:3306/campus?charset=utf8mb4
     UPLOAD_DIR: /srv/uploads
     NBU_INDEX_DIR: /srv/knowledge
+    ICS_REDIS_URL: redis://redis:6379/0
     AI_PROVIDER: real
     DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
     IDENTITY_COOKIE_SECURE: ${IDENTITY_COOKIE_SECURE:-0}
@@ -37,6 +38,8 @@ services:
       timeout: 5s
       retries: 30
       start_period: 20s
+  redis:
+    image: redis:7-alpine
   init:
     <<: *backend
     entrypoint: ["/bin/sh", "-ec"]
@@ -50,6 +53,8 @@ services:
     depends_on:
       init:
         condition: service_completed_successfully
+      redis:
+        condition: service_started
     healthcheck:
       test: ["CMD", "python", "-c", "import json, urllib.request; assert json.load(urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3))['database_ready']"]
       interval: 5s
@@ -62,6 +67,8 @@ services:
     depends_on:
       init:
         condition: service_completed_successfully
+      redis:
+        condition: service_started
     restart: unless-stopped
   web:
     build:

@@ -45,7 +45,7 @@ def register_and_login(client: TestClient, username: str):
     headers = {settings.csrf_header_name: token}
     registered = client.post(
         "/api/auth/register",
-        json={**credentials, "display_name": username},
+        json={**credentials, **({"display_name":"张零","student_number":"246002000"} if username in ("bc.student","bc.admin") else {"display_name":"张一","student_number":"246002001"})},
         headers=headers,
     )
     assert registered.status_code == 201

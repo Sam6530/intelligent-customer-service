@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pydantic import BaseModel, Field
+from app.business.services.web_import import preview
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
@@ -99,6 +101,15 @@ def upload_and_create_knowledge(
         content=content,
         source_url=source_url,
     )
+
+
+class PageSource(BaseModel):
+    url: str = Field(min_length=1, max_length=500)
+
+
+@router.post("/preview-url", summary="提取公开网页正文")
+def preview_url(body: PageSource, _auth: AuthContext = Depends(require_admin)):
+    return preview(body.url)
 
 
 @router.get("/{id}", response_model=KnowledgeAdminDetail, summary="管理员查看知识详情（含版本历史与最近索引任务）")

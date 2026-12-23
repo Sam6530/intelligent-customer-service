@@ -19,3 +19,5 @@ tmp/
 __pycache__/
 *.pyc
 node_modules/
+/.local-run/
+/test-browser-tmp/

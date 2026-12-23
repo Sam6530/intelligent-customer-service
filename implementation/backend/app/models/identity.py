@@ -21,6 +21,7 @@ class User(Base):
         primary_key=True,
         default=lambda: new_opaque_id("usr"),
     )
+    student_number: Mapped[str | None] = mapped_column(String(32), unique=True, nullable=True)
     username: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     display_name: Mapped[str] = mapped_column(String(100), nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -122,3 +123,19 @@ class UserSession(Base):
     user_agent: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(TZDateTime(), nullable=False, default=utc_now)
     last_seen_at: Mapped[datetime] = mapped_column(TZDateTime(), nullable=False, default=utc_now)
+
+
+class DispatchScope(Base):
+    __tablename__ = "ticket_dispatch_scopes"
+    __table_args__ = MYSQL_TABLE_ARGS
+    user_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    scope_code: Mapped[str] = mapped_column(String(64), primary_key=True)
+
+
+class TicketRead(Base):
+    __tablename__ = "ticket_reads"
+    __table_args__ = MYSQL_TABLE_ARGS
+    user_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    ticket_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    workspace: Mapped[str] = mapped_column(String(10), primary_key=True)
+    event_id: Mapped[str] = mapped_column(String(36))

@@ -49,10 +49,16 @@ def authorize_ticket_action(
     """Return the allowed next state. B reads and writes within the same transaction."""
     if action in ("claim", "assign"):
         require_ticket_access(actor, ticket.category)
+        if action == "claim" and (ticket.status != "OPEN" or ticket.assignee_id):
+            raise IdentityError(409, "ALREADY_CLAIMED", "工单已被认领")
         if action == "assign":
+            if "admin" not in actor.roles and not actor.dispatch_categories.intersection({"*", ticket.category}):
+                raise IdentityError(403, "DISPATCH_FORBIDDEN", "没有分派权限")
             if target is None:
                 raise IdentityError(422, "ASSIGNEE_REQUIRED", "请选择处理人")
             require_ticket_access(target, ticket.category)
+            if ticket.assignee_id == target.id:
+                raise IdentityError(409, "SAME_HANDLER", "请另选处理人")
         if ticket.status in ("OPEN", "ASSIGNED", "REPLIED"):
             return "ASSIGNED"
     elif action in ("reply", "close"):
